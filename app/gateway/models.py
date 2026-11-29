@@ -80,6 +80,16 @@ ESTIMATED_PRICES_PER_1M: dict[tuple[str, str], tuple[float, float]] = {
     ("groq", "openai/gpt-oss-20b"): (0.00, 0.00),
     ("openai", "gpt-4o-mini"): (0.15, 0.60),
     ("openai", "gpt-4o"): (2.50, 10.00),
+    # Vertex AI serving of Gemini (Phase 3): same model, Google Cloud
+    # endpoint — priced at the Gemini API estimate so a vertex_ai/ hop
+    # and a gemini/ hop are comparable in the ledger. Keys here use the
+    # post-prefix halves of the LiteLLM strings, as with Groq above.
+    ("vertex_ai", "gemini-3.8-flash"): (0.30, 2.50),
+    # Ollama is local compute: no per-token price exists to estimate.
+    # $0 in the ledger means "no metered API cost", not "free" — the
+    # electricity and the laptop are the operator's, as with Groq's
+    # free tier the zero is an account fact, labelled where it is used.
+    ("ollama", "llama3.1"): (0.00, 0.00),
 }
 
 # The ledger historically works per 1K tokens; derive it from the 1M table

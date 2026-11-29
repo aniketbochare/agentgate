@@ -1,4 +1,5 @@
 from .breaker import BreakerRegistry, CircuitBreaker
+from .budget import BudgetEnforcer, BudgetExceeded, build_budget_enforcer, parse_tenant_budgets, tenant_budgets
 from .cache import ResponseCache, make_cache_key
 from .canary import CanaryConfig, CanaryDecision, CanaryManager, bucket_for
 from .limiter import TokenBucketLimiter, retry_after_header
@@ -30,6 +31,8 @@ __all__ = [
     "BaseProvider",
     "BigQueryLedgerSink",
     "BreakerRegistry",
+    "BudgetEnforcer",
+    "BudgetExceeded",
     "CanaryConfig",
     "CanaryDecision",
     "CanaryManager",
@@ -53,6 +56,7 @@ __all__ = [
     "TokenBucketLimiter",
     "XAIProvider",
     "bucket_for",
+    "build_budget_enforcer",
     "build_ledger_sink",
     "build_providers",
     "default_fireworks_model",
@@ -63,6 +67,8 @@ __all__ = [
     "default_self_hosted_model",
     "default_together_model",
     "make_cache_key",
+    "parse_tenant_budgets",
     "register_price",
     "retry_after_header",
+    "tenant_budgets",
 ]

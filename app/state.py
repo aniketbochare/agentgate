@@ -166,6 +166,19 @@ def build_state() -> State:
             tenants=sorted(set(tenant_keys().values())),
             detail="AGENTGATE_TENANT_KEYS is set: tenant-scoped endpoints enforce per-tenant credentials.",
         )
+    # Budget caps (ADR 0016): same posture — say at boot which
+    # tenants have a spending ceiling, so "why was that call
+    # refused?" is answerable from the log. Amounts are operator
+    # configuration, not secrets; they are logged, keys never are.
+    from .gateway import tenant_budgets
+
+    _budgets = tenant_budgets()
+    if _budgets:
+        log_event(
+            "tenant_budgets_active",
+            budgets={t: _budgets[t] for t in sorted(_budgets)},
+            detail="AGENTGATE_TENANT_BUDGETS is set: listed tenants have per-tenant spend caps enforced pre-flight.",
+        )
     gateway = Gateway()
     guardrails = GuardrailScreen()
     prompts = PromptLibrary()

@@ -21,6 +21,12 @@ Rate limiting is also owned here (a token bucket per tenant) but enforced
 by the API layer before it calls in, since rejection is an HTTP concern
 (429 + Retry-After), not a routing one.
 
+Budget caps (ADR 0016) are the dollar sibling of the rate limit: a
+per-tenant spend ceiling fed by this ledger (see budget.py), enforced
+pre-flight inside `chat`/`chat_stream` — after the cache, because a
+cache hit costs nothing and is never blocked. Rejection raises
+`BudgetExceeded`, which the API layer maps to 402.
+
 Canary rollouts (ADR 0014) sit in front of the chain as well: when a
 tenant has a canary config (app.gateway.canary), a deterministic
 bucket of its conversations is prepended the canary hop — a promoted
@@ -42,10 +48,11 @@ from typing import Callable, Iterator
 from ..events import EVENT_CONVERSATION_COMPLETED, build_event_publisher
 from ..observability import log_gateway_call, new_trace_id, trace_span
 from .breaker import BreakerRegistry
+from .budget import BudgetEnforcer, BudgetExceeded, build_budget_enforcer
 from .cache import ResponseCache
 from .canary import CanaryDecision, CanaryManager
 from .limiter import TokenBucketLimiter
-from .models import SELF_HOSTED_PRICE_PER_1M, Completion, LedgerEntry, Message, estimate_tokens, register_price
+from .models import SELF_HOSTED_PRICE_PER_1M, Completion, LedgerEntry, Message, estimate_tokens, price_for, register_price
 from .providers import (
     BaseProvider,
     ProviderError,
@@ -92,6 +99,7 @@ class Gateway:
         event_publisher=None,
         metrics=None,
         canary: CanaryManager | None = None,
+        budgets: dict[str, float] | None = None,
     ):
         self.providers = providers or build_providers()
         self.routes = routes or dict(DEFAULT_ROUTES)
@@ -116,6 +124,16 @@ class Gateway:
         from ..metrics import REGISTRY as _METRICS_REGISTRY
 
         self.metrics = metrics if metrics is not None else _METRICS_REGISTRY
+        # Per-tenant budget caps (ADR 0016): fed by the ledger in
+        # _record, enforced pre-flight in chat/chat_stream. An
+        # explicit `budgets` dict wins; otherwise the env var is
+        # read (AGENTGATE_TENANT_BUDGETS). No budgets anywhere ->
+        # the enforcer is a no-op and behaviour is unchanged.
+        self.budget: BudgetEnforcer = (
+            BudgetEnforcer(budgets=dict(budgets), metrics=self.metrics)
+            if budgets is not None
+            else build_budget_enforcer(metrics=self.metrics)
+        )
         self.breakers = BreakerRegistry(
             failure_threshold=breaker_threshold,
             cooldown_seconds=breaker_cooldown_seconds,
@@ -299,6 +317,14 @@ class Gateway:
             record_gateway_entry(self.metrics, entry)
         except Exception:
             pass  # metrics are observability, never the request path
+        # Budget accounting (ADR 0016): the enforcer is fed by the
+        # ledger itself, so the spend it enforces against is the
+        # same spend /gateway/stats reports. Zero-cost entries
+        # (errors, cache hits) are no-ops inside record_spend.
+        try:
+            self.budget.record_spend(entry.tenant, entry.cost_usd)
+        except Exception:
+            pass  # budget accounting must never break the request path
 
     # ------------------------------------------------------------------
     # Canary rollouts (ADR 0014)
@@ -393,14 +419,37 @@ class Gateway:
             if hit is not None:
                 self._emit_completed(tenant, hit, trace_id)
                 return hit
+        # Budget pre-flight (ADR 0016) sits *after* the cache on
+        # purpose: a hit costs $0 and is served even to a tenant
+        # whose budget is exhausted — it cannot buy new answers,
+        # but answers already paid for stay available. A miss (or a
+        # cache bypass) must pass the budget check before any
+        # provider is called. Raises BudgetExceeded.
+        self._enforce_budget(tenant, messages)
         with trace_span("gateway.chat", tenant=tenant, trace_id=trace_id):
             completion = self._route_and_call(tenant, messages, trace_id, decision=decision)
         if cache_key is not None and not canary_arm:
             # Only successes reach this line — errors raise out of
             # _route_and_call — so the cache can never store a failure.
-            self.cache.put(cache_key, completion)
+            self.cache.put(cache_key, completion, tenant=tenant)
         self._emit_completed(tenant, completion, trace_id)
         return completion
+
+    def _enforce_budget(self, tenant: str, messages: list[Message]) -> None:
+        """The budget pre-flight (ADR 0016): refuse before spending.
+
+        The projection is an estimate and says so: input tokens
+        priced both ways at the route's primary hop (output length
+        is the unknown; input-priced-both-ways is the cheap,
+        deterministic stand-in). The ledger remains the record of
+        actuals — a call that starts under the cap completes and
+        is ledgered at its real cost even if it lands over; the
+        next call is the one refused."""
+        if not self.budget.budgets:
+            return
+        provider_name, model = self.route_for(tenant).primary
+        est_in = sum(estimate_tokens(m.content) for m in messages)
+        self.budget.check(tenant, price_for(provider_name, model, est_in, est_in))
 
     def _cache_lookup(self, cache_key: str, tenant: str, trace_id: str) -> Completion | None:
         started = time.perf_counter()
@@ -556,6 +605,21 @@ class Gateway:
         finished call's usage. A stream is never cached.
         """
         trace_id = trace_id or new_trace_id()
+        # Budget pre-flight (ADR 0016): streams are never cached, so
+        # there is no free path to consult first — the check runs
+        # before the first hop, on the same estimate as chat(), and
+        # a refusal is a terminal error event (the stream's existing
+        # way of saying "nothing was served"), never a partial answer.
+        try:
+            self._enforce_budget(tenant, messages)
+        except BudgetExceeded as exc:
+            yield {
+                "type": "error",
+                "error": "budget_exceeded",
+                "detail": str(exc),
+                "trace_id": trace_id,
+            }
+            return
         decision = self._canary_decision(tenant, messages, bucket_key)
         route = self.route_for(tenant)
         chain = [route.primary, *route.fallback]
@@ -723,4 +787,5 @@ class Gateway:
             "rate_limiter": self.limiter.snapshot(),
             "cache": self.cache.snapshot(),
             "canary": self.canary.all(),
+            "budgets": self.budget.snapshot(),
         }

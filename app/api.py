@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agents import AgentRuntime, build_tools
-from .gateway import Message, ProviderError, make_cache_key, retry_after_header
+from .gateway import BudgetExceeded, Message, ProviderError, make_cache_key, retry_after_header
 from .metrics import REGISTRY as METRICS
 from .observability import log_event, new_trace_id
 from .prompts import PromptNotFound
@@ -262,6 +262,24 @@ def gateway_chat(req: ChatRequest, request: Request):
             trace_id=trace_id,
             bucket_key=req.bucket_key,
         )
+    except BudgetExceeded as exc:
+        # Budget cap (ADR 0016): 402 — the request was understood
+        # and refused on payment terms, which is exactly the
+        # situation. Distinct from 429 (rate limit: too fast) —
+        # this is "the budget is spent", and retrying will not
+        # help until an operator raises the cap. The figures are
+        # the tenant's own spend data, returned to its operator.
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": "budget_exceeded",
+                "tenant": exc.tenant,
+                "spent_usd": round(exc.spent_usd, 6),
+                "budget_usd": exc.budget_usd,
+                "message": str(exc),
+                "trace_id": trace_id,
+            },
+        ) from exc
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
@@ -336,6 +354,7 @@ def gateway_stats(request: Request):
             t for t in stats["rate_limiter"].get("tenants", []) if t["tenant"] == own
         ]
         stats["canary"] = [c for c in stats["canary"] if c["tenant"] == own]
+        stats["budgets"] = [b for b in stats.get("budgets", []) if b["tenant"] == own]
         stats["tenant_view"] = own
     return stats
 
@@ -1050,3 +1069,23 @@ def survey_summary(request: Request, tenant: str = "default"):
     if surveys is None:
         raise HTTPException(status_code=503, detail="survey service is not configured")
     return surveys.summary(tenant)
+
+
+# --------------------------------------------------------------------------
+# Tenant erasure (ADR 0017): the one-button deletion G-3 asked for.
+#
+# Admin only, and fail closed like model promotion — the gate is
+# require_promotion_key, so with no AGENTGATE_API_KEY configured the
+# operation is refused for everyone, and a tenant key (ADR 0015)
+# never satisfies it: a tenant principal cannot erase itself or
+# anyone else. The operation walks every store seam and reports
+# per-store results; a partial erasure is returned as status
+# "partial", never dressed up as success. The ledger is retained
+# and anonymized (financial record) — the report says so, and so
+# does ADR 0017.
+# --------------------------------------------------------------------------
+@router.post("/admin/tenants/{tenant}/erase")
+def erase_tenant_endpoint(tenant: str, request: Request, actor: str = Depends(require_promotion_key)):
+    from .erasure import erase_tenant
+
+    return erase_tenant(state(request), tenant, actor=actor)

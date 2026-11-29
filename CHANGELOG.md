@@ -8,6 +8,179 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Inference & MLOps: self-hosted vLLM serving + canary rollouts
+  (ADR 0014)** — the platform now serves its own models and lets a
+  promoted model earn its traffic. **Self-hosted route:** a compose
+  `vllm` profile runs vLLM's OpenAI-compatible server with the
+  fine-tuning pipeline's base model (Qwen2.5-3B-Instruct, GPU
+  reserved; CPU is smoke-test-only); `VLLM_BASE_URL` lights up a
+  dedicated `SelfHostedProvider` and a `self-hosted` tenant route —
+  a provider, not a LiteLLM string, because the endpoint has its own
+  operational shape. The serving seam now falls back to
+  `VLLM_BASE_URL` when `FINETUNED_MODEL_BASE_URL` is unset (one
+  process serves base + LoRA adapters; an explicit endpoint still
+  wins). Ledger pricing for the route is a **modelled estimate**
+  (~$0.05/1M from a ~$0.50/hr GPU at ~3,000 tok/s blended; derivation
+  and exclusions stated in `app/gateway/models.py`) — labelled,
+  never presented as measured. **Canary rollouts**
+  (`app/gateway/canary.py`): promotion installs a canary config at
+  `FINETUNED_CANARY_PERCENT` (default 100) instead of rewriting the
+  tenant's route; conversations split by deterministic hash
+  bucketing (the prompt-experiment construction — stable per
+  conversation, reproducible, no test flakiness); the incumbent
+  chain stays as fallback; canary traffic bypasses the response
+  cache so the comparison stays honest; every attempt emits
+  `agentgate_canary_requests_total{arm, outcome}` (arm = the arm
+  that actually served), feeding a new Gateway & Cost dashboard
+  panel and a `CanaryErrorRateHigh` alert. Rollback is a config
+  flip: `POST /finetuning/models/{id}/canary` with percent 0,
+  effective on the next request. Canary writes sit behind the
+  fail-closed promotion key (`require_promotion_key`); reads are
+  open (`GET /finetuning/canary`); `DELETE …/canary` clears a
+  config. **Console:** chat now falls back to the plain endpoint
+  when streaming itself is unavailable (HTTP errors are rendered,
+  not retried). MLflow was considered for the registry and refused
+  — the ADR records why the registry stays a deliberately boring
+  JSON audit trail and the gate + canary are the machinery that
+  matters. Also repaired: `scripts/seed-vault.sh` had a corrupted
+  tail (lost line-continuations and a swallowed `fi`); the seed
+  block is whole again and gains the `VLLM_API_KEY` placeholder.
+  16 tests; live vLLM serving is fake-transport tested only and
+  remains a runbook step, stated plainly in the ADR.
+
+- **Open-weight inference providers: Fireworks, Nebius, Together** —
+  three more routes through the existing LiteLLM transport (no second
+  transport, no new provider classes): the same Llama 3.3 70B-class
+  model on three competing inference clouds, with published per-1M
+  prices in the one estimates table (Nebius $0.13/$0.40, Together
+  $0.88/$0.88, Fireworks $0.90/$0.90; sources cited in
+  `app/gateway/models.py`). Each key (`FIREWORKS_API_KEY`,
+  `NEBIUS_API_KEY`, `TOGETHER_API_KEY` — the names LiteLLM reads)
+  alone activates the transport; defaults carry env overrides like
+  every other model. New **`open-market` tenant**: whichever subset is
+  keyed, ordered purely by price, fallback walking the market; and
+  Nebius joins the `acme` cost ladder as its cheapest paid rung,
+  directly above free Groq. Keys resolve through the secrets seam
+  (env or the OpenBao document) like every other credential.
+
+- **API-key auth for mutating endpoints** — `AGENTGATE_API_KEY`
+  (secrets seam) now gates every state-mutating endpoint — prompt
+  create/activate/rollback/experiment, KB article add/delete, RAG
+  ingest — behind a constant-time bearer check (`hmac.compare_digest`,
+  401 + a structured failure event naming the category, never the
+  value). Read-only GETs and the conversational demo endpoints stay
+  open by design (stated plainly in SECURITY.md); with no key
+  configured the demo runs open and startup logs an
+  `api_auth_not_configured` warning saying so. Fine-tuned model
+  promotion uses a stricter gate that **fails closed**: refused
+  outright while no key is configured.
+
+- **Fine-tuning pipeline (ADR 0010)** — `app/finetuning/`, the
+  platform layer around fine-tuning: a dataset builder (resolution
+  records → guardrail-screened, PII-redacted, deduped instruction
+  JSONL; deterministic split; SHA-256 manifest), a config-driven
+  LoRA/QLoRA training job (PEFT/TRL as an optional extra;
+  `--dry-run` validates and reports `"trained": false`, and the real
+  path refuses to run without the stack and a CUDA GPU rather than
+  faking results), an eval gate (base vs adapter on the golden set
+  through the eval harness; >0.02 absolute regression in
+  faithfulness or relevance blocks promotion), a tenant-scoped JSON
+  model registry (dataset hash, eval scores, status,
+  `promoted_by`/`promoted_at` audit — the gate is enforced in
+  `promote()` itself), and serving (a promoted adapter becomes a
+  gateway route via `FINETUNED_MODEL_BASE_URL`, priced at a labelled
+  $0.05/1M estimate). API: open `GET /finetuning/models`; admin-key
+  `POST /finetuning/models`, `…/retire`, `POST /finetuning/datasets`;
+  fail-closed `POST /finetuning/models/{id}/promote`. Cross-tenant
+  access returns 404. 25 tests.
+
+- **Demo corpus realism** — the NimbusDesk knowledge base grows from
+  5 to 9 support articles (API rate limits/webhooks, mobile
+  troubleshooting, account access, incident communications) and the
+  golden set from 12 to 16 cases. Re-measured scorecard:
+  faithfulness 0.940, answer relevance 0.938, context precision
+  0.552, judge 0.869 — CI gate PASS, thresholds unchanged.
+
+- **Speech service + survey loop (ADR 0011)** — voice becomes a
+  governed platform channel: `app/speech/` serves STT (Groq Whisper
+  first, OpenAI-compatible alternate) and TTS (ElevenLabs first,
+  OpenAI-compatible alternate) behind the API-key auth model, with
+  guardrail-screened transcripts and a cost-ledger entry per call
+  (STT per audio minute, TTS per 1K characters, published prices in
+  the speech tables). The console prefers the platform endpoints
+  when configured and keeps the browser Web Speech/speechSynthesis
+  path as the documented fallback. `app/surveys.py` adds the
+  post-resolution loop: offers only on resolved conversations
+  (never escalated/handoff), CSAT + resolved-confirmation + one
+  open question, gateway sentiment scoring, PII-scrubbed
+  tenant-scoped records, `survey.completed` events, and an
+  admin-key-gated summary — the signal source the fine-tuning
+  dataset builder curates. 17 tests.
+
+- **Observability: Grafana LGTM stack (ADR 0012)** — the app gains a
+  dependency-free Prometheus registry (`app/metrics.py`: gateway
+  requests/latency/tokens/cost by route+tenant, fallbacks, provider
+  failures, RAG + vector-search latency, agent runs, speech,
+  surveys, eval-score gauges) rendered at `GET /metrics`, plus
+  env-gated OpenTelemetry tracing (`app/otel.py`, optional extras,
+  fails soft). `infra/observability/` carries the profile-gated
+  compose stack — Grafana Alloy (collector), Prometheus,
+  Alertmanager → Slack (webhook via the secrets seam), Loki (the
+  Kibana role), Tempo, Grafana with three provisioned dashboards —
+  and alert rules (eval faithfulness regression, error rate, p95,
+  provider failure spike, cost-per-request doubling, CSAT drop)
+  that tests prove reference only emitted metrics. 14 tests.
+
+- **LangChain ecosystem depth (ADR 0013)** — LangSmith joins as the
+  hosted LLM observatory: per-tenant tracing projects
+  (`agentgate-<tenant>`) on RAG chains and LangGraph runs through
+  the existing `langchain_config` seam (Langfuse may ride the same
+  run), plus `python -m app.evals.langsmith_export` exporting the
+  golden set as a LangSmith dataset and an experiment scored by the
+  harness's own metric functions. Hard rule, enforced by structure:
+  the local harness remains the CI gate — LangSmith is env-gated,
+  lazily imported, and never a runtime or CI dependency. LangGraph
+  checkpointing becomes a selection (memory default; SQLite via
+  `LANGGRAPH_CHECKPOINTER=sqlite`, failing soft), with
+  `langgraph.json` + `app/agents/studio.py` exposing the real graph
+  to LangGraph Studio. KB chunking prefers LangChain's
+  `RecursiveCharacterTextSplitter` when installed, with the built-in
+  splitter as the core-install fallback; retriever composition
+  (multi-query/compression) is deliberately not adopted — the eval
+  gate attributes the precision weakness to the hashing embedder,
+  not to query formulation (ADR 0013). **Braintrust joins as the
+  eval-experiment export** (`app/evals/braintrust_export.py`,
+  `--export braintrust` on the eval runner): one experiment per run,
+  per-case faithfulness/relevance/context-precision/judge, via plain
+  REST over httpx — no SDK, no new dependency — explicit flag only,
+  never automatic, never in CI; the export runs after the gate
+  verdict and cannot change it. The eval story in three dialects:
+  local gate (CI), LangSmith (LangChain ecosystem), Braintrust
+  (eval-experiment tracking). 16 tests.
+- **README: "Why AgentGate?"** — the naming/purpose section now sits
+  near the top of the README and is mirrored in the design doc's
+  introduction: gateway, quality gate, gatekeeper — and the real
+  purpose stated in one paragraph.
+
+- **Remote MCP server (ADR 0009)** — the MCP server gains a
+  streamable HTTP transport (`mcp/http_server.py`): the same four
+  tools, registered by the same code as the stdio server, served at
+  `/mcp` with JSON responses so Claude Code / Claude Desktop can add
+  AgentGate as a remote MCP server with a custom
+  `Authorization: Bearer …` header. It **fails closed**: the process
+  refuses to start unless `AGENTGATE_MCP_TOKEN` is set — no
+  unauthenticated remote mode. The token resolves through the
+  secrets seam (env, or the OpenBao document), is compared in
+  constant time, and is never logged or echoed; auth failures log a
+  structured event naming the failure category only. `/healthz`
+  stays unauthenticated and returns liveness only. The same Docker
+  image runs it via command override (`INSTALL_OPTIONAL=1` layers
+  in the SDK); compose gains a profile-gated `agentgate-mcp`
+  service. Documented plainly in `mcp/README.md`: Claude.ai's web
+  custom connectors expect OAuth 2.0 and are **not** supported by
+  the bearer gate — that is the recorded next step. Core
+  requirements unchanged; the stdio server is untouched.
+
 - **OpenBao secrets vault (ADR 0008)** — a secrets-provider seam
   (`app/secrets/`): environment variables remain the default source;
   when `OPENBAO_ADDR` is set, the app authenticates to a self-hosted

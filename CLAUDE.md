@@ -22,6 +22,33 @@ app/
   agents/      graph.py (LangGraph StateGraph, interrupt() handoff),
                runtime.py (hand-rolled reference implementation), tools.py
   evals/       golden set + metrics + run.py (the CI gate)
+  finetuning/  dataset.py (curation via the guardrail screen), train.py
+               (LoRA/QLoRA job; dry-run validates, never fakes a run),
+               gate.py (base-vs-adapter via the eval harness),
+               registry.py (tenant-scoped audit; promote() enforces the
+               gate), serving.py (promoted adapter -> canary config /
+               gateway route; endpoint = FINETUNED_MODEL_BASE_URL,
+               falling back to VLLM_BASE_URL)
+  gateway/canary.py  canary rollouts (ADR 0014): deterministic hash
+               bucketing, arm-labelled metrics; writes sit behind
+               require_promotion_key — never add a second gate
+  gateway/providers.py  SelfHostedProvider (ADR 0014): vLLM endpoint,
+               joins only when VLLM_BASE_URL is set
+  speech/      server-side STT/TTS (ADR 0011): provider seams, screen
+               before use, ledger via Gateway._record
+  surveys.py   post-resolution survey loop (ADR 0011): offer only on
+               resolved status (offer_for_status), gateway sentiment,
+               tenant-scoped records, gated summary
+  metrics.py   dependency-free Prometheus registry (ADR 0012); the
+               gateway instruments itself from Gateway._record — never
+               add a second accounting path
+  otel.py      env-gated OTel tracing (ADR 0012): init_otel fails soft
+  observability.py  Langfuse + LangSmith seams: langchain_config()
+               attaches per-tenant tracers; LangSmith is env-gated
+               and NEVER a gate/CI dependency (ADR 0013)
+  secrets/     provider seam (env default, OpenBao overlay — ADR 0008)
+  auth.py      AGENTGATE_API_KEY dependencies: require_admin_key (open
+               demo default), require_promotion_key (fails closed)
   guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
   events.py    conversation.completed publisher seam (NullPublisher default)
   gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)

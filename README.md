@@ -1,7 +1,7 @@
 # AgentGate
 
 [![CI](https://github.com/aniketbochare/agentgate/actions/workflows/ci.yml/badge.svg)](https://github.com/aniketbochare/agentgate/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-123%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-305%20passing-brightgreen)
 ![Eval gate](https://img.shields.io/badge/eval%20gate-CI%20enforced-blue)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -11,6 +11,22 @@
 Under the tagline, the platform itself: a multi-provider LLM gateway, a versioned prompt library, RAG over Qdrant, a LangGraph agent with real human-in-the-loop interrupts, an eval harness that gates CI — and a live voice + messaging console to talk to it.
 
 AgentGate distils the systems I ran in production for a conversational-AI platform (multi-tenant LLM traffic, prompt management for dozens of enterprise brands, RAG-backed agents, eval-gated releases) into one readable codebase. The platform core — routing, fallback, circuit breaking, cost accounting, prompt versioning — is hand-rolled plain Python, because those are the decisions worth defending. The modern stack is then integrated *at the seams where it is the industry tool*: LangChain composes the RAG chain, LangGraph runs the agent, Qdrant stores the vectors — all of it behind the gateway, so every call still gets routing, fallback and cost treatment. It runs end-to-end offline on a deterministic mock provider; plug in Gemini / Claude / Grok keys and the same code answers for real.
+
+## Why "AgentGate"?
+
+Every company is about to put an AI agent in front of its customers. The demo is easy. The hard question is what stands **between** the agent and the customer — and the honest answer, in most stacks, is nothing.
+
+AgentGate is that something. A gate.
+
+The name carries all three of its meanings at once:
+
+- **A gateway** — every model call flows through one LLM gateway: routed across providers per tenant, priced per token, logged to a cost ledger a CFO can read.
+- **A quality gate** — like a CI gate, nothing ships past it on vibes. The eval harness scores every change for faithfulness and relevance; regress the bar and the build fails, the way two real bugs failed during this project's own development.
+- **A gatekeeper** — PII is screened, prompts are versioned and governed per tenant, and the moment a conversation shouldn't be automated, the gate opens to a human instead.
+
+**The real purpose:** AgentGate is a working miniature of a production support-resolution platform — the same architecture its author ran at 47M conversations a month, rebuilt in the open at demo scale. It exists to prove one claim: a business can let AI resolve customer conversations *and* keep its compliance team, its finance team, and its customers' trust — if there's a gate.
+
+Resolve with AI your compliance team can approve and your CFO can read. That's the gate.
 
 ## What problem this solves
 
@@ -115,7 +131,7 @@ sequenceDiagram
 | **Prompt Library** (`app/prompts/`) | Prompts as data: versioned per (tenant, name), draft/active/archived, activate + rollback, deterministic hash-based experiment splits, `{{variable}}` rendering | Prompt changes without code deploys — with the safety rails (versions, rollback, canary %) that make that safe for enterprise tenants |
 | **RAG service** (`app/rag/`) | Ingestion with sentence-aware chunking, local deterministic embeddings, cosine retrieval, grounded answers with citations appended by the service (never left to the model) | Support answers that must be traceable to a policy document, not vibes |
 | **Agent runtime** (`app/agents/`) | Tool registry (RAG query, calculator, clock, handoff), a full trace returned with every run, and `human_handoff` as a first-class state — implemented on LangGraph with a genuine `interrupt()` pause + resume (`graph.py`); the original hand-rolled loop (`runtime.py`) is kept as the reference implementation | Agents that act on real accounts need audit trails and a designed escape hatch to a human — not an exception |
-| **Eval harness** (`app/evals/`) | Golden dataset (~12 cases) scored for faithfulness, answer relevance, context precision and an LLM-as-judge interface; exits non-zero below thresholds | The CI gate that stops a "harmless prompt tweak" from silently degrading answer quality for every tenant |
+| **Eval harness** (`app/evals/`) | Golden dataset (16 cases) scored for faithfulness, answer relevance, context precision and an LLM-as-judge interface; exits non-zero below thresholds | The CI gate that stops a "harmless prompt tweak" from silently degrading answer quality for every tenant |
 
 The centrepiece integration: `POST /gateway/chat` accepts a `prompt_name`, resolves it through the Prompt Library (experiment-aware) at request time, and reports which version answered. Prompts change; the gateway doesn't redeploy.
 
@@ -130,6 +146,9 @@ All providers sit behind the one gateway interface (`complete` / `stream_complet
 | Provider | Default model | Env key | Streaming | Notes |
 |---|---|---|---|---|
 | **Groq** (via LiteLLM) | `groq/openai/gpt-oss-120b` (override: `AGENTGATE_GROQ_MODEL`) | `GROQ_API_KEY` | native (via LiteLLM) | **Free tier, open-weight** — the first rung of the cost ladder, $0 in the ledger. Model availability is account-specific: this account's catalog carries the gpt-oss family, not Llama |
+| **Nebius Token Factory** (via LiteLLM) | `nebius/meta-llama/Llama-3.3-70B-Instruct` (override: `AGENTGATE_NEBIUS_MODEL`) | `NEBIUS_API_KEY` | native (via LiteLLM) | Cheapest *paid* open-weight route in the price table ($0.13/$0.40 per 1M) — joins the `acme` ladder directly above the free Groq rung, and leads the `open-market` tenant |
+| **Together AI** (via LiteLLM) | `together_ai/meta-llama/Meta-Llama-3.3-70B-Instruct-Turbo` (override: `AGENTGATE_TOGETHER_MODEL`) | `TOGETHER_API_KEY` | native (via LiteLLM) | The same Llama 3.3 70B, Turbo serving ($0.88/$0.88) — the middle of the `open-market` chain |
+| **Fireworks AI** (via LiteLLM) | `fireworks_ai/accounts/fireworks/models/llama-v3p3-70b-instruct` (override: `AGENTGATE_FIREWORKS_MODEL`) | `FIREWORKS_API_KEY` | native (via LiteLLM) | The same Llama 3.3 70B again ($0.90/$0.90); Fireworks model ids are full resource paths, slashes and all. Third in `open-market` — by price, not by quality |
 | **Gemini** | `gemini-3.8-flash` (override: `AGENTGATE_GEMINI_MODEL`) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | chunked completion | Cheapest paid route — and the project owner's credit balance makes it effectively free, so it leads the native chain |
 | **Anthropic (Claude)** | `claude-haiku-4-5` | `ANTHROPIC_API_KEY` | native SSE (typed events) | System prompt is a top-level field; usage split across stream events — handled in `AnthropicProvider` |
 | **xAI (Grok)** | `grok-4` | `XAI_API_KEY` | native SSE | OpenAI-compatible endpoint — the provider *is* the OpenAI implementation with a new URL/key/name |
@@ -138,8 +157,9 @@ All providers sit behind the one gateway interface (`complete` / `stream_complet
 | **LiteLLM** (transport) | any model string, e.g. `openai/gpt-5-mini` | the upstream model's own key | native (via LiteLLM) | One class, 100+ models; see "Any LLM per tenant" below |
 | **Vertex AI** (via LiteLLM) | `vertex_ai/gemini-3.8-flash` | ADC — `GOOGLE_CLOUD_PROJECT` | native (via LiteLLM) | The Gemini model served from Google Cloud instead of the Gemini API: same route shape, different prefix (Phase 3) |
 | **Ollama** (via LiteLLM) | `ollama/llama3.1` (override: `AGENTGATE_OLLAMA_MODEL`) | — (`OLLAMA_HOST`) | native (via LiteLLM) | Open-weight models on the operator's own machine — the any-model claim extends to a laptop; no key, no cloud, no metered cost (Phase 3) |
+| **Self-hosted vLLM** | `Qwen/Qwen2.5-3B-Instruct` (override: `AGENTGATE_SELF_HOSTED_MODEL`) | — (`VLLM_BASE_URL`; `VLLM_API_KEY` only if the server asks) | native SSE | Our own base model on our own GPU (ADR 0014): a dedicated provider, not a LiteLLM string; the same server hosts promoted LoRA adapters for the `finetuned` route. Ledger price is a modelled GPU-amortised estimate (~$0.05/1M), labelled as such |
 
-**Routing preference** (when keys are present): the native chain runs **Gemini → Claude → Grok → OpenAI → mock** on the `*` default route; the pinned tenants `gemini-live` / `claude-live` / `grok-live` each force one provider, which is how you demo routing itself — same question, three tenants, three lines in the cost ledger. Add `GROQ_API_KEY` and the whole platform gains a free first rung: the default route and the `acme` demo tenant become a **cost ladder** — Groq (free, open-weight) → Gemini (credits) → Claude → Grok (premium pay-as-you-go) → mock — and the `open-weight` tenant routes Groq-only, to prove a tenant can run at $0.
+**Routing preference** (when keys are present): the native chain runs **Gemini → Claude → Grok → OpenAI → mock** on the `*` default route; the pinned tenants `gemini-live` / `claude-live` / `grok-live` each force one provider, which is how you demo routing itself — same question, three tenants, three lines in the cost ledger. Add `GROQ_API_KEY` and the whole platform gains a free first rung: the default route and the `acme` demo tenant become a **cost ladder** — Groq (free, open-weight) → Gemini (credits) → Claude → Grok (premium pay-as-you-go) → mock — and the `open-weight` tenant routes Groq-only, to prove a tenant can run at $0. Add any of the open-inference keys (`NEBIUS_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`) and two things happen: Nebius — the cheapest paid rung — slots into the `acme` ladder directly above Groq, and an **`open-market` tenant** appears: the *same* Llama 3.3 70B-class model served by three competing inference clouds, ordered purely by the price table (Nebius → Together → Fireworks), so the ledger compares providers like-for-like and fallback walks the market when one of them fails.
 
 ### Any LLM per tenant — the LiteLLM transport
 
@@ -148,6 +168,8 @@ One provider class, `LiteLLMProvider` (`app/gateway/providers.py`), speaks [Lite
 | Tenant | Primary | Fallback |
 |---|---|---|
 | `acme` (with `GROQ_API_KEY`) | `groq/openai/gpt-oss-120b` — free | `gemini/gemini-3.8-flash` → `anthropic/claude-haiku-4-5` → `xai/grok-4` → mock (the cost ladder) |
+| `acme` (with `GROQ_API_KEY` + `NEBIUS_API_KEY`) | `groq/openai/gpt-oss-120b` — free | `nebius/meta-llama/Llama-3.3-70B-Instruct` → `gemini/gemini-3.8-flash` → `anthropic/claude-haiku-4-5` → `xai/grok-4` → mock (Nebius is the ladder's cheapest paid rung) |
+| `open-market` (any of `NEBIUS_API_KEY` / `TOGETHER_API_KEY` / `FIREWORKS_API_KEY`) | cheapest keyed provider, `nebius/meta-llama/Llama-3.3-70B-Instruct` when keyed | the remaining keyed providers in price order → mock — the same Llama 3.3 70B on three inference clouds; the ledger is the comparison |
 | `acme` (no Groq key) | `gemini/gemini-3.8-flash` | `anthropic/claude-haiku-4-5` → mock |
 | `globex` | `xai/grok-4` | `gemini/gemini-3.8-flash` → mock |
 | `initech` | `anthropic/claude-haiku-4-5` | mock |
@@ -193,8 +215,9 @@ The planner (policy) is reused verbatim from the hand-rolled runtime; what chang
 - **Chat** mode streams from `/gateway/chat/stream` (SSE), rendering tokens as they arrive; every reply shows the provider, model and cost that served it.
 - **Ask the docs** mode runs the RAG chain and shows the sources used.
 - **Agent task** mode runs the LangGraph agent; a handoff pauses the conversation and surfaces Approve / Decline buttons wired to `/agents/resume`.
-- **Voice in**: the microphone button uses the browser Web Speech API (`SpeechRecognition`) — free, in-browser.
-- **Voice out**: `speechSynthesis` by default, or ElevenLabs TTS when you paste *your own* ElevenLabs key into the settings panel (it is used from your browser only, never sent to this server, never stored in the code).
+- **Voice in**: the microphone button uses the platform's speech service when the server has an STT provider configured (MediaRecorder → `POST /speech/transcribe`; see the speech section below) — and the browser Web Speech API (`SpeechRecognition`) as the fallback when it doesn't.
+- **Voice out**: the platform's speech service when configured (`POST /speech/synthesize`); otherwise `speechSynthesis` by default, or ElevenLabs TTS when you paste *your own* ElevenLabs key into the settings panel (browser-side only, never sent to this server, never stored in the code).
+- **Survey**: in Agent mode, a resolved run renders the post-resolution survey (CSAT + one open question) — the API only attaches the offer to resolved conversations.
 - A **voice-flow panel** lights up each pipeline stage per turn: STT → Guardrails → LLM Gateway → RAG/Agent → TTS.
 - A **knowledge-base panel**: paste an article (or load a `.md` / `.txt` file), and it is chunked + embedded into the *selected tenant's own* vector store via `POST /rag/articles`; articles list with their chunk counts and can be deleted. Ask about the article in RAG mode and the answer cites it as `[kb-…]`, indistinguishable from the sample docs — inject your KB → ask → grounded cited answer, live. Each tenant's store is isolated, so one tenant's articles never leak into another's answers.
 - Tenant selector includes `flaky`, whose primary model is always down — the fastest way to watch fallback and the ledger work.
@@ -221,7 +244,7 @@ The console is also deployable as a static site on **Vercel** (`web/vercel.json`
 
 ### Observability: Langfuse
 
-Set `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ optional `LANGFUSE_HOST`) and two things attach automatically: a Langfuse callback handler on every LangChain/LangGraph run, and spans around gateway calls (`app/observability.py`) — one trace per conversation, prompt to cost. Unset, everything runs untraced with zero errors. Langfuse was chosen over LangSmith because it is open-source, self-hostable and has a usable free tier; LangSmith is the more polished hosted product and would attach at the same callback seam — the integration cost is one handler class either way, which is exactly why the seam exists.
+Set `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ optional `LANGFUSE_HOST`) and two things attach automatically: a Langfuse callback handler on every LangChain/LangGraph run, and spans around gateway calls (`app/observability.py`) — one trace per conversation, prompt to cost. Unset, everything runs untraced with zero errors. LangSmith attaches at the same seam when `LANGSMITH_API_KEY` is set (ADR-0013) — the integration cost is one handler class either way, which is exactly why the seam exists; pick hosted convenience (LangSmith) or data residency (self-hosted Langfuse) per deployment.
 
 ### Secrets: env by default, OpenBao when you want a vault
 
@@ -273,7 +296,10 @@ Every concept below is implemented for real (not stubbed), in the file listed, w
 | **Guardrails** — input screen before the gateway call: prompt-injection patterns (ignore-previous-instructions, system-prompt extraction, role override) block with HTTP 400 + the rule id (offending content is never echoed); SSN / credit-card shapes are redacted and the request proceeds; an input-length budget blocks context-stuffing | `app/guardrails/screen.py`, enforced in `app/api.py`; hit counters in `/gateway/stats` | The Presidio PII engine already ships as an option (`GUARDRAILS_PII=presidio`, optional extra — detections block as `PII_PRESIDIO.*`, with a logged fallback to rules); still roadmap: model-based classifiers under the regex layer (regex is trivially evadable), output screening, per-tenant policy packs, human review queues |
 | **Observability / trace propagation** — every request gets a trace id (caller's `X-Trace-Id` honoured, else a fresh uuid), returned on the response header and embedded in gateway/RAG/agent response bodies; every gateway call emits one JSON-lines log record (trace id, tenant, provider, model, tokens, cost, latency, cache hit, breaker state); Langfuse spans/callbacks layer on top when configured (see below) | `app/observability.py`; middleware in `app/main.py`; log calls in `app/gateway/router.py` | OpenTelemetry: spans instead of log fields, context propagated into provider calls, logs/traces exported to a collector — this module is the seam where it plugs in |
 | **Secrets (OpenBao)** — provider keys resolve at startup through a provider seam: env by default; when `OPENBAO_ADDR` is set, a self-hosted OpenBao vault (KV v2, token or AppRole auth, least-privilege read-only policy, file audit device) overlays the environment before the gateway is constructed; an unreachable vault degrades to env with a structured warning, never a crash | `app/secrets/`; policy + server config in `infra/openbao/`; seeding in `scripts/seed-vault.sh`; wiring in `app/state.py` | GCP Secret Manager (already the Terraform'd option) or an externally hosted vault — a scale-to-zero service can't host its own always-on vault; dynamic secrets + lease renewal would attach at the same seam (ADR 0008) |
+| **API auth** — one admin key (`AGENTGATE_API_KEY`, through the secrets seam) gates every state-mutating endpoint — prompt writes/activation, KB article writes, RAG ingest, fine-tuning registry writes — behind a constant-time bearer check; read-only GETs and the conversational demo endpoints stay open by design and say so; fine-tuned model **promotion fails closed** (refused outright while no key is configured); auth failures log a category, never a value | `require_admin_key` / `require_promotion_key` in `app/api.py`; startup warning in `app/state.py`; full statement in `SECURITY.md` | Per-tenant API keys with scopes and rotation, OAuth/OIDC for human operators, and the same gate in front of the conversational endpoints — the dependency functions are where each of those attaches |
 | **Prompt versioning & experiments** — immutable versions, activate/rollback, deterministic hash-split experiments | `app/prompts/store.py` | Approval workflows and scheduled activations; the data model doesn't change |
+| **Self-hosted inference (vLLM)** — the platform's own base model (Qwen2.5-3B-Instruct, the fine-tuning pipeline's base weights) served by vLLM's OpenAI-compatible server as a first-class `self-hosted` route; the same process hosts promoted LoRA adapters for the `finetuned` route. No per-token invoice: the ledger carries a modelled GPU-amortised estimate (~$0.05/1M, derivation and exclusions stated in the price table) | `SelfHostedProvider` in `app/gateway/providers.py`; route installed in `router._install_live_routes`; compose profile `vllm` (GPU reservation; CPU is smoke-test-only) | A GPU pool with autoscaling replicas behind the same endpoint; the provider's call shape doesn't change |
+| **Canary rollout** — a promoted model takes a configurable % of its tenant's conversations, split by deterministic hash bucketing (same construction as prompt experiments: same conversation, same arm, reproducible in an incident review); the incumbent chain stays as fallback, canary traffic bypasses the response cache so the comparison stays honest, both arms emit error-rate metrics with a Grafana panel + alert, and rollback is a percent-to-0 config flip behind the fail-closed promotion key | `app/gateway/canary.py`; consulted in `router.chat` / `chat_stream`; writes via `POST/DELETE /finetuning/models/{id}/canary` in `app/api.py`; install in `app/finetuning/serving.py` | Durable config store instead of in-memory (re-derived from registry + env at startup today); automatic rollback driven by the alert rather than an operator |
 | **Eval gate** — golden set scored on faithfulness / relevance / context precision + a judge interface; CI fails below thresholds | `app/evals/` | A real judge model with periodic human calibration of the judge itself |
 
 ## Quickstart (5 minutes, no API keys)
@@ -318,12 +344,12 @@ For the Phase 2 surface, use the console (walkthrough in the "Real bot platform"
 - **Rule-based guardrails.** Regex and patterns are the honest floor, not the ceiling: they catch the textbook attacks, are trivially evaded by paraphrase, and say so in `app/guardrails/screen.py`. Production layers a model-based classifier and output screening on top; the rule ids and block/redact contract stay the same.
 - **Extractive mock answers.** The mock provider answers RAG questions by ranking retrieved sentences, so offline answers are grounded in the retrieved context instead of invented. That is also what makes the eval gate meaningful without keys.
 - **Citations appended by the service.** Models forget citations; services don't. The RAG layer appends `[doc-id]` markers for the chunks actually retrieved.
-- **What production would add:** authN/Z and per-tenant API keys, budget caps alongside the rate limits, prompt-change approvals, model-based guardrail classifiers plus output screening, distributed (Redis) limiter/cache state, OpenTelemetry tracing behind the `app/observability.py` seam, and a real judge model behind the `Judge` interface that the mock implements offline.
+- **What production would add:** per-tenant API keys with scopes (today: one admin key on the mutating endpoints, promotion fail-closed — see the API auth row above), budget caps alongside the rate limits, prompt-change approvals, model-based guardrail classifiers plus output screening, distributed (Redis) limiter/cache state, OpenTelemetry tracing behind the `app/observability.py` seam, and a real judge model behind the `Judge` interface that the mock implements offline.
 
 ## Testing and the eval gate
 
 ```bash
-python -m pytest -q        # 154 tests (+1 SDK-dependent skip): routing/fallback,
+python -m pytest -q        # 305 tests in the full environment (SDK-dependent MCP tests skip in a core-only install): routing/fallback,
                            # ledger math, prompt versioning/rollback/experiment
                            # determinism, RAG ranking, agent loop + handoff,
                            # scoring, HTTP API, circuit breaker, rate limiter,
@@ -341,6 +367,65 @@ python -m app.evals.run    # prints the scorecard; exit 1 if any metric is
 ```
 
 Both run in CI (GitHub Actions and GitLab CI are included). The eval gate is the interesting half: unit tests prove the code does what it says; the eval gate proves the *system* still answers well after a prompt or retrieval change.
+
+### Fine-tuning: a platform pipeline, not a research project
+
+`app/finetuning/` owns everything *around* a fine-tune — the layer a platform team is actually responsible for (ADR [0010](docs/adr/0010-fine-tuning-as-a-platform-capability.md)):
+
+```
+resolved conversations
+  -> dataset builder   guardrail-screened, PII-redacted, deduped, deterministic
+                       train/eval split, SHA-256 manifest
+  -> training job      one config-driven LoRA/QLoRA run (PEFT + TRL, optional
+                       extra):  python -m app.finetuning.train --dataset … --dry-run
+  -> eval gate         base vs adapter on the golden set, scored by the same
+                       harness as everything else; >0.02 absolute regression
+                       in faithfulness or relevance blocks promotion
+  -> registry          tenant-scoped audit trail: dataset hash, eval scores,
+                       status, promoted_by/promoted_at — promotion enforces
+                       the gate in code, behind the fail-closed auth dependency
+  -> serving           a promoted adapter becomes a gateway route (vLLM or a
+                       hosted fine-tune endpoint) at the bottom of the ladder
+```
+
+Two honesty notes, because they are the point. First, *when not to fine-tune*: facts belong in RAG, behaviour tweaks belong in prompts — fine-tuning earns its place for output shape at volume and cost per resolution, and the ADR argues the boundary. Second, the training run itself does not happen in CI or in this repo's tests: there is no GPU here and the stack is an optional extra, so `--dry-run` validates config and data and writes `"trained": false` in its manifest, and the real path refuses to start without the stack and a CUDA GPU rather than faking a result. The reference run (Qwen2.5-3B, QLoRA, 3 epochs over a few hundred resolutions) is well under an hour on a free Colab T4 — a few dollars rented, $0 on the free tier — and the served route is priced in the ledger at an estimated $0.05 per 1M tokens, derived from GPU rental in the code and labelled an estimate like every other price here.
+
+### Speech and the survey loop: voice as a channel, resolutions as signal
+
+Voice stops being a browser side-channel (ADR [0011](docs/adr/0011-speech-and-survey-loop.md)). `app/speech/` serves both directions server-side, behind the API-key auth model: **STT** via Groq Whisper first (an OpenAI-compatible Whisper endpoint as the alternate), **TTS** via ElevenLabs first (an OpenAI-compatible TTS endpoint as the alternate). Every call lands in the same cost ledger as a chat — STT priced per audio minute, TTS per 1K characters — and every transcript passes the guardrail screen (PII redacted, blocking matches refused) before it can reach a model. The console checks `GET /speech/status` and prefers the platform endpoints when a provider is configured; with no speech keys the browser path (Web Speech / speechSynthesis) remains the documented fallback, so the keyless demo still talks. Providers are fake-tested only — no live audio call happens in tests or CI.
+
+`app/surveys.py` closes the loop on every resolution. The rule is singular and stated: **a survey is offered only when a conversation resolved** — never after an escalation or a handoff. Agent-run responses carry the offer; the instrument is CSAT 1–5, an optional issue-resolved confirmation, and one open question ("What could we have done better?"). Free text is PII-scrubbed, sentiment-scored through the gateway's cheap rungs, stored structured and tenant-scoped, and emitted as a `survey.completed` analytics event; `GET /surveys/summary` (admin key) aggregates count, mean CSAT and sentiment distribution. The flywheel is the point: resolution records plus survey records are exactly what the fine-tuning dataset builder curates — what customers said about a resolution becomes, screened and hashed, the next adapter's training data.
+
+### Observability: the Grafana LGTM stack
+
+The monitoring system (ADR [0012](docs/adr/0012-observability-lgtm-stack.md), runbook in [`infra/observability/`](infra/observability/README.md)) is the current free/open-source successor to the Grafana + Kibana + Slack setup this platform's production ancestors ran on: **Prometheus** metrics, **Loki** logs (Kibana's role — label-indexed, with the trade-off stated), **Tempo** traces, **Grafana** dashboards, **Alertmanager → Slack**, and **Grafana Alloy** as the collector. The app instruments itself two ways: a dependency-free Prometheus registry (`app/metrics.py`, rendered at `GET /metrics` — gateway latency/errors/tokens/cost by route and tenant, fallbacks, provider failures, RAG and vector-search latency, agent runs, speech, surveys, and the eval scores as gauges) and env-gated OpenTelemetry traces (`app/otel.py`, optional extras, fails soft). Three dashboards are provisioned from the repo — Gateway & Cost, Quality, Platform Health — and the alert rules (eval faithfulness below the gate floor, error rate, p95 latency, provider failure spike, cost-per-request doubling, CSAT drop) reference only metrics the app actually emits, which the test suite proves. The whole stack is a compose profile (`docker compose --profile observability up -d`): the default demo starts none of it.
+
+### The LangChain ecosystem, piece by piece
+
+Each part of the LangChain ecosystem has exactly one job here (ADR [0013](docs/adr/0013-langchain-ecosystem.md)) — and the gateway core stays framework-free, because the policy layer is the differentiator and must stay readable:
+
+| Piece | Its job in AgentGate |
+|---|---|
+| **LangChain** (LCEL) | Composes the RAG answer path — retriever → Prompt Library template → `GatewayChatModel` → parser — and provides the standard text splitter for KB ingestion (with the built-in splitter as the core-install fallback) |
+| **LangGraph** | The agent runtime: StateGraph with `interrupt()` human handoff; checkpointer selectable (memory default, SQLite for restart-surviving threads, Postgres the documented scale step); `langgraph.json` exposes the real graph to Studio for debugging |
+| **LangSmith** | The hosted LLM observatory: per-tenant tracing projects (`agentgate-<tenant>`) for chains and graphs when `LANGSMITH_API_KEY` is set, and the eval dataset/experiments host (`python -m app.evals.langsmith_export`). **Never the CI gate** — the local harness is, and LangSmith is never a runtime dependency |
+| **Langfuse** | The self-hosted LLM-tracing alternative, behind the same callback seam — pick LangSmith's hosted convenience or Langfuse's data residency, per deployment |
+| **Braintrust** | The eval-experiment tracker in the AI-native product dialect: `python -m app.evals.run --export braintrust` uploads one experiment per run — per-case faithfulness, relevance, context precision, judge — via **plain REST**, no SDK (the export is three calls; the run loop belongs to the local harness, ADR-0013). Explicit flag only — never automatic, never in CI |
+
+The eval story, in three dialects: the **local gate** decides (CI), **LangSmith** observes in the LangChain ecosystem's dialect, **Braintrust** tracks experiments in the AI-native product-company dialect — all three read the same golden set and the same scorers.
+| **OpenTelemetry + LGTM** | The system plane (metrics/logs/traces) — a different layer from LLM observability, not a competitor to it |
+
+### Inference & MLOps: our own GPU, and rollouts that earn their traffic
+
+The fine-tuning pipeline makes models; this chapter serves them and de-risks them (ADR [0014](docs/adr/0014-inference-and-mlops.md)).
+
+**Self-hosted serving.** `docker compose --profile vllm up -d` runs **vLLM** — the production open-source inference engine — serving Qwen2.5-3B-Instruct, the same base weights the fine-tuning pipeline trains adapters on. Point `VLLM_BASE_URL` at it and the gateway gains a `self-hosted` tenant route through a dedicated provider (the OpenAI wire shape, our endpoint, an optional `VLLM_API_KEY` through the secrets seam). The same server hosts promoted LoRA adapters (`--enable-lora`), so the `finetuned` route's serving seam falls back to `VLLM_BASE_URL` when no separate `FINETUNED_MODEL_BASE_URL` is set: one process, base + adapters, two routes. Ollama keeps its different job — the `offline-local` laptop tenant; vLLM is the production server (continuous batching, many adapters, GPU), Ollama is the developer runtime. There is no per-token invoice for your own GPU, so the ledger prices the route at a **modelled estimate** (~$0.05/1M tokens: a ~$0.50/hr GPU at ~3,000 tok/s blended), with the derivation — and its big exclusion, idle time — written next to the number in `app/gateway/models.py`. Honest limits: GPU is the real deployment (the compose service reserves one); CPU serving is a smoke test that proves wiring, not product; the tests fake the transport, and live serving is a runbook step, not a CI claim.
+
+**Canary rollouts.** Promotion stops being binary. A promoted model is installed as a **canary config** at `FINETUNED_CANARY_PERCENT` (default 100), and the router splits the tenant's conversations by deterministic hash bucketing — the prompt-experiment construction — so a conversation sees one arm consistently and an incident review can reproduce the split exactly. The incumbent chain remains the fallback behind the canary hop; canary traffic bypasses the response cache (a cache keyed to the incumbent would hand the canary arm incumbent answers and poison the comparison); every attempt under a config emits `agentgate_canary_requests_total` labelled by the arm that actually served it, feeding a Gateway & Cost dashboard panel and a `CanaryErrorRateHigh` alert. The operating loop: **eval gate → promote → canary 5% → watch → ramp → or roll back** — rollback is `POST /finetuning/models/{id}/canary` with percent 0, effective on the next request, no deploy. Canary writes sit behind the same fail-closed promotion key as promotion itself; reads (`GET /finetuning/canary`) are open.
+
+**The registry stays boring — deliberately.** MLflow was the obvious candidate for registry + experiment tracking and was refused (ADR 0014 argues it in full): the registry's job is state + audit with the gate enforced in code, the experiment dialects are already covered by the local harness, LangSmith and Braintrust, and the interesting MLOps machinery was never the registry — it is the gate and the canary. What production changes is the registry's storage (a table), not its shape.
+
+**Streaming, completed.** Gateway streaming (SSE; usage from the stream's final usage chunk; ledgered once at completion; never cached) already existed — the console now honours the other half of the contract and falls back to the plain chat endpoint when streaming itself is unavailable (no ReadableStream, a buffering proxy, a dropped connection), rendering HTTP errors instead of retrying them, since a guardrail block fails identically on both endpoints.
 
 ## Deployment & cost
 
@@ -391,7 +476,7 @@ flowchart LR
 | `GUARDRAILS_PII=presidio` | Presidio PII engine in the guardrail screen (blocks as `PII_PRESIDIO.*`; loud fallback to rules when unavailable) | `presidio-analyzer` + spaCy model |
 | `OLLAMA_HOST` | `offline-local` tenant on a local Ollama server | a running Ollama |
 
-The platform also ships an **MCP server** (`mcp/`): `gateway_chat`, `rag_query`, `kb_add_article` and `kb_list_articles` over stdio for Claude Code / Claude Desktop and other MCP clients, calling the same service layer as the HTTP API — guardrails included. Its SDK is likewise an optional extra; see [`mcp/README.md`](mcp/README.md).
+The platform also ships an **MCP server** (`mcp/`): `gateway_chat`, `rag_query`, `kb_add_article` and `kb_list_articles` for Claude Code / Claude Desktop and other MCP clients, calling the same service layer as the HTTP API — guardrails included. Two transports, two trust models: stdio (a local process the host spawns) and streamable HTTP behind a bearer token that **refuses to start unauthenticated**, so it can be added as a remote MCP server / custom connector (ADR 0009). Its SDK is likewise an optional extra; see [`mcp/README.md`](mcp/README.md).
 
 **Deploy, once a GCP project exists** (one-time setup — Terraform apply, WIF, budget alert — is §3 of `docs/deployment.md`):
 
@@ -415,8 +500,30 @@ app/
                    overlay when OPENBAO_ADDR is set (ADR 0008)
   events.py        conversation.completed publisher seam (NullPublisher
                    default, Pub/Sub when PUBSUB_TOPIC is set)
-  gateway/         providers (mock/Gemini/Anthropic/xAI/OpenAI/LiteLLM),
-                   router,
+  finetuning/      the fine-tuning pipeline (ADR 0010): dataset curation,
+                   LoRA/QLoRA training job, eval gate, tenant-scoped model
+                   registry, gateway serving of promoted adapters
+  speech/          server-side STT/TTS (ADR 0011): Groq Whisper /
+                   OpenAI-compatible STT, ElevenLabs / OpenAI-compatible
+                   TTS — guardrail-screened, ledgered, auth-gated
+  surveys.py       the post-resolution survey loop (ADR 0011): resolved-
+                   only offers, gateway sentiment, tenant-scoped records,
+                   survey.completed events, gated summary
+  metrics.py       the dependency-free Prometheus registry (ADR 0012):
+                   gateway/RAG/agent/speech/survey/eval instrumentation,
+                   rendered at GET /metrics
+  otel.py          env-gated OpenTelemetry tracing (ADR 0012): OTLP
+                   exporter + FastAPI instrumentation, fails soft
+  (observability.py also carries the LangSmith seam, ADR 0013:
+   per-tenant tracers via langchain_config; evals/langsmith_export.py
+   is the hosted-dataset export — the local harness stays the gate)
+  gateway/         providers (mock/Gemini/Anthropic/xAI + LiteLLM routes:
+                   Groq, Ollama, Vertex, Fireworks, Nebius, Together,
+                   any OpenAI-compatible endpoint; the selfhosted vLLM
+                   route when VLLM_BASE_URL is set (ADR 0014); + the
+                   finetuned serving route when a model is promoted),
+                   router, canary.py (deterministic-bucket canary
+                   rollouts for promoted models, ADR 0014),
                    ledger, models (+ estimated price table), breaker
                    (circuit breaker), limiter (token buckets),
                    cache (response cache), sinks.py (ledger persistence:
@@ -433,13 +540,13 @@ app/
   evals/           golden.jsonl, thresholds.json, scoring, run.py (CI gate)
 web/               voice + messaging console (index.html, app.js,
                    style.css, vercel.json) — no build step
-mcp/               MCP server (handlers + stdio wiring) — optional extra
+mcp/               MCP server (handlers + stdio and authenticated HTTP wiring) — optional extra
 infra/             Terraform for the GCP demo deployment (ADR 0007)
-data/sample_docs/  five fictional NimbusDesk policy docs for the demo/evals
+data/sample_docs/  nine fictional NimbusDesk support articles for the demo/evals (refunds, pricing, security/SSO, retention, SLA, API limits/webhooks, mobile troubleshooting, account access, incident comms)
 tests/             pytest suite (see Testing above for the count)
 demo.py / demo.sh  end-to-end offline demo against the real server
-Dockerfile, docker-compose.yml (app + Qdrant, optional Langfuse and
-                   OpenBao profiles),
+Dockerfile, docker-compose.yml (app + Qdrant, optional Langfuse,
+                   OpenBao, observability and vLLM profiles),
 .github/workflows/ (ci.yml + deploy.yml), .gitlab-ci.yml
 requirements.txt (core) · requirements-optional.txt (Phase 3 extras)
 ```

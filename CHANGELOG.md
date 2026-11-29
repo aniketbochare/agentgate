@@ -6,6 +6,46 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — Phase 3: cloud seams and a deployable pipeline
+
+Every item below is env-gated and off by default; the platform's
+offline behaviour is unchanged, and every new dependency lives in
+`requirements-optional.txt`, never in core requirements (ADR 0007).
+
+- **CI/CD**: GitHub Actions CI on Python 3.12 — pytest, the eval gate
+  as a required step, and a production image build on every push to
+  main and every PR. A manual-dispatch deploy workflow (Workload
+  Identity Federation, `production` environment approval) ships to
+  Cloud Run at demo sizing: min-instances 0, max-instances 2, 512Mi.
+- **Production Dockerfile**: multi-stage, Python 3.12, non-root,
+  healthcheck, `$PORT`-aware; the console (`web/`) is in the image.
+  docker-compose gains an optional Langfuse profile.
+- **Vertex AI route**: a `vertex` tenant routing
+  `vertex_ai/gemini-3.8-flash` via LiteLLM when a GCP project is
+  configured — the Gemini route as a config change, not a code change.
+- **Vertex AI Vector Search store** behind the vector-store contract
+  (tenant isolation via datapoint restricts), fake-tested; live use
+  requires a manually deployed index endpoint (hourly billing —
+  see `docs/deployment.md`).
+- **Ledger sinks**: the cost ledger mirrors to a local JSONL file
+  (`LEDGER_JSONL_PATH`) or, batched at 50 rows, to BigQuery
+  (`BIGQUERY_DATASET`). Sink failures are counted, never fatal.
+- **Pub/Sub events**: `conversation.completed` emitted per finished
+  turn when `PUBSUB_TOPIC` is set; NullPublisher otherwise.
+- **Presidio PII engine** (`GUARDRAILS_PII=presidio`): Presidio
+  detections of SSNs / cards block as `PII_PRESIDIO.*` under the same
+  400 contract; absent package or model falls back to the rules
+  engine, logged and visible in stats.
+- **MCP server** (`mcp/`): `gateway_chat`, `rag_query`,
+  `kb_add_article`, `kb_list_articles` over stdio, calling the service
+  layer in-process.
+- **Ollama route**: an `offline-local` tenant routing
+  `ollama/llama3.1` via LiteLLM when `OLLAMA_HOST` is set.
+- **Terraform** (`infra/`): Artifact Registry, Cloud Run, BigQuery
+  dataset + ledger table, Pub/Sub topic + subscription, Secret Manager
+  containers, and a least-privilege runtime service account — plus the
+  deployment design record in `docs/deployment.md`.
+
 ## [1.0.0] - 2026-11-29
 
 First release: a multi-tenant GenAI bot platform that runs end-to-end

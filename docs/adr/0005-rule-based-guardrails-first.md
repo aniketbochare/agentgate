@@ -50,3 +50,13 @@ from evidence rather than vibes.
   **output** screening (a model can leak PII it was given legitimately)
   join as additional rules. The judge arrives as one layer among several
   — never as the only thing standing in the request path.
+
+## Update (Phase 3, 2026-11-29)
+
+The Presidio step of this roadmap has landed, in the shape this record
+prescribed: `GUARDRAILS_PII=presidio` swaps the PII half of the screen
+to Presidio's recognisers under the same rule-id contract (detections
+block as `PII_PRESIDIO.<ENTITY_TYPE>`), as an optional extra, with a
+logged fallback to the rules engine when the package or its spaCy model
+is unavailable. The model-based classifier and output screening remain
+roadmap. See ADR 0007 for the optional-dependency pattern this follows.

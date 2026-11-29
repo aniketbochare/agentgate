@@ -70,6 +70,13 @@ class VectorStore:
         scored.sort(key=lambda s: s.score, reverse=True)
         return scored[:k]
 
+    def delete(self, doc_id: str) -> int:
+        """Remove every chunk of a document; returns how many were removed."""
+        before = len(self.chunks)
+        self.chunks = [c for c in self.chunks if c.doc_id != doc_id]
+        self.doc_ids.discard(doc_id)
+        return before - len(self.chunks)
+
     def __len__(self) -> int:
         return len(self.chunks)
 
@@ -84,12 +91,20 @@ class RagService:
     point at chunks that were actually retrieved.
     """
 
-    def __init__(self, store: VectorStore, gateway: Gateway):
+    def __init__(self, store: VectorStore, gateway: Gateway, store_factory=None):
         self.store = store
         self.gateway = gateway
+        # Optional per-tenant store resolution (used by app.state so each
+        # tenant's knowledge base is isolated). Without a factory, every
+        # tenant shares the one store — the Phase 1 behaviour, which the
+        # unit tests and eval harness rely on.
+        self.store_factory = store_factory
 
-    def query(self, tenant: str, question: str, k: int = 4) -> dict:
-        hits = self.store.search(question, k=k)
+    def store_for(self, tenant: str):
+        return self.store_factory(tenant) if self.store_factory is not None else self.store
+
+    def query(self, tenant: str, question: str, k: int = 4, trace_id: str | None = None) -> dict:
+        hits = self.store_for(tenant).search(question, k=k)
         context = "\n\n".join(f"[{h.chunk.doc_id}] {h.chunk.text}" for h in hits)
         messages = [
             Message(
@@ -101,7 +116,7 @@ class RagService:
                 content=f"<<CONTEXT>>\n{context}\n<<END_CONTEXT>>\n\nQuestion: {question}",
             ),
         ]
-        completion = self.gateway.chat(tenant, messages)
+        completion = self.gateway.chat(tenant, messages, trace_id=trace_id)
         citations = sorted({h.chunk.doc_id for h in hits})
         answer = completion.text
         if citations and not any(f"[{c}]" in answer for c in citations):
@@ -116,4 +131,5 @@ class RagService:
             "provider": completion.provider,
             "model": completion.model,
             "cost_usd": completion.cost_usd,
+            "trace_id": trace_id,
         }

@@ -57,6 +57,7 @@ service.
 | Artifact Registry | 0.5 GB free, then $0.10/GB/mo | $0 (≈200 MB image, a handful of tags) | Nothing realistic |
 | BigQuery | 10 GB storage, 1 TB queries free monthly | $0 (≈3k ledger rows/mo ≈ 1 MB) | Nothing realistic |
 | Pub/Sub | First 10 GB/mo free | $0 (events are ~1 KB) | Nothing realistic |
+| Vector storage | Qdrant self-hosted in the default deploy (Pinecone serverless free tier / self-hosted Elastic are the env-selected alternatives — ADR 0004) | $0 | Switching the deploy to Vertex Vector Search — excluded from the automation on purpose; see the next row |
 | Secret Manager | $0.06 per active secret version/mo | ≈ $0.25/mo once 4 provider keys are added | Nothing realistic |
 | Vertex AI Gemini (via LiteLLM route) | Per-token, Gemini Flash list prices | ≤ $1.50/mo at the assumed volume | A runaway client looping calls — bounded by the gateway's per-tenant rate limiter and max-instances |
 | **Vertex AI Vector Search endpoint** | **≈ $0.30/hr while an index is deployed** | **$0 — not provisioned** | **Leaving one deployed: ≈ $7/day, ≈ $220/mo. This is the single line item that can eat the $100 ceiling unattended.** |

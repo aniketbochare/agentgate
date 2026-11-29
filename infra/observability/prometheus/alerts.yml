@@ -1,0 +1,81 @@
+# AgentGate alert rules (Chapter 4). Every metric referenced here is
+# emitted by app/metrics.py — tests/test_observability.py asserts the
+# rule names exist and that no rule references a metric the app does
+# not emit (no dangling alerts). Thresholds mirror the platform's own
+# contracts: the eval gate's faithfulness floor, the design doc's
+# p95 <900ms first-token target (1s on provider-call latency here),
+# and a cost-per-request doubling against its own rolling baseline.
+groups:
+  - name: agentgate-quality
+    rules:
+      - alert: EvalFaithfulnessRegression
+        expr: agentgate_eval_score{metric="faithfulness"} < 0.45
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Eval faithfulness below the CI gate threshold"
+          description: "The most recent eval run scored faithfulness {{ $value }}, under the 0.45 gate floor in app/evals/thresholds.json. Treat like a failed release gate: find the prompt/model/retrieval change that regressed grounding before anything else ships."
+      - alert: SurveyCSATDrop
+        expr: agentgate_survey_csat_mean < 3.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mean survey CSAT below 3.5"
+          description: "Customers rating resolved conversations are averaging {{ $value }} / 5. Check the survey free-text sentiment distribution on the Quality dashboard."
+  - name: agentgate-gateway
+    rules:
+      - alert: GatewayErrorRateHigh
+        expr: |
+          sum(rate(agentgate_gateway_requests_total{status="error"}[5m]))
+            / sum(rate(agentgate_gateway_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway error rate above 5%"
+          description: "More than 5% of gateway call attempts are failing over 5 minutes. The Platform health dashboard shows which provider is failing and whether fallbacks are absorbing it."
+      - alert: GatewayP95LatencyBreach
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(agentgate_gateway_request_latency_seconds_bucket[5m]))) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway p95 latency above 1s"
+          description: "Provider-call p95 latency is {{ $value }}s against the platform's sub-second target. Check per-route latency on the Gateway & Cost dashboard before blaming a model."
+      - alert: ProviderFailureRateSpike
+        expr: |
+          sum by (provider) (rate(agentgate_provider_failures_total[5m]))
+            / sum by (provider) (rate(agentgate_gateway_requests_total[5m])) > 0.2
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Provider {{ $labels.provider }} failing over 20% of attempts"
+          description: "One provider's failure share spiked. Circuit breakers should be shedding it; the fallbacks panel shows the cost of absorbing it."
+      - alert: CostPerConversationSpike
+        expr: |
+          (sum(rate(agentgate_gateway_cost_usd_total[5m]))
+             / sum(rate(agentgate_gateway_requests_total{status="ok"}[5m])))
+          > 2 * (sum(rate(agentgate_gateway_cost_usd_total[1h] offset 1h))
+             / sum(rate(agentgate_gateway_requests_total{status="ok"}[1h] offset 1h)))
+          and sum(rate(agentgate_gateway_cost_usd_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cost per gateway request doubled vs the rolling baseline"
+          description: "Cost per successful request is more than 2x the previous hour's baseline — the classic signature of the ladder silently falling through to premium rungs, or a cheap provider outage. The Gateway & Cost dashboard's cost-by-route panel names the rung."
+      - alert: CanaryErrorRateHigh
+        expr: |
+          sum by (tenant, model) (rate(agentgate_canary_requests_total{arm="canary",outcome="error"}[5m]))
+            / sum by (tenant, model) (rate(agentgate_canary_requests_total{arm="canary"}[5m])) > 0.1
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Canary model {{ $labels.model }} error rate above 10% for tenant {{ $labels.tenant }}"
+          description: "The canary arm of a fine-tuned rollout is failing more than 10% of its attempts while the incumbent arm carries the tenant. Roll back first (POST /finetuning/models/{{ $labels.model }}/canary with percent 0 — instant, no deploy), then investigate the serving endpoint; the Gateway & Cost dashboard's canary panel shows both arms side by side."

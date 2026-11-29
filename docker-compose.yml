@@ -18,11 +18,23 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      # OTel traces (Chapter 4): set to http://alloy:4318 when running
+      # the observability profile so spans flow app -> Alloy -> Tempo.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       # Secrets vault (ADR 0008): set OPENBAO_ADDR to turn the overlay
       # on — from this container the compose service is http://openbao:8200,
       # from the host it is http://localhost:8200. Unset = env-only.
       OPENBAO_ADDR: ${OPENBAO_ADDR:-}
       OPENBAO_TOKEN: ${OPENBAO_TOKEN:-}
+      # Self-hosted inference (ADR 0014): point at the compose vllm
+      # service (http://vllm:8000/v1) to light up the "self-hosted"
+      # tenant route; the same endpoint serves promoted fine-tuned
+      # adapters unless FINETUNED_MODEL_BASE_URL names a different
+      # one. Unset = no self-hosted route, everything as before.
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+      FINETUNED_MODEL_BASE_URL: ${FINETUNED_MODEL_BASE_URL:-}
+      FINETUNED_CANARY_PERCENT: ${FINETUNED_CANARY_PERCENT:-}
     depends_on:
       - qdrant
 
@@ -93,6 +105,178 @@ services:
       timeout: 3s
       retries: 12
 
+  # Optional remote MCP server (ADR 0009): the same four tools as the
+  # stdio server, over streamable HTTP at /mcp, behind a bearer token.
+  # Profile-gated and on-demand — it costs nothing until started:
+  #   AGENTGATE_MCP_TOKEN=<a long random value> \
+  #     docker compose --profile mcp up -d agentgate-mcp
+  # It REFUSES to start without AGENTGATE_MCP_TOKEN (fail closed —
+  # there is no unauthenticated remote mode). The build layers in
+  # requirements-optional.txt (the MCP SDK) via INSTALL_OPTIONAL=1;
+  # the default agentgate image does not carry it. /healthz on the
+  # same port is the unauthenticated liveness probe.
+  agentgate-mcp:
+    build:
+      context: .
+      args:
+        INSTALL_OPTIONAL: "1"
+    profiles: ["mcp"]
+    command: python mcp/http_server.py
+    ports:
+      - "8765:8765"
+    environment:
+      AGENTGATE_MCP_TOKEN: ${AGENTGATE_MCP_TOKEN:-}
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "8765"
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      # The token itself may come from the vault instead: set
+      # OPENBAO_ADDR (+ auth) and leave AGENTGATE_MCP_TOKEN unset —
+      # the secrets seam overlays it like any other key (ADR 0008).
+      OPENBAO_ADDR: ${OPENBAO_ADDR:-}
+      OPENBAO_TOKEN: ${OPENBAO_TOKEN:-}
+    depends_on:
+      - qdrant
+
+  # Optional self-hosted inference (ADR 0014): vLLM serving the
+  # fine-tuning pipeline's base model (Qwen2.5-3B-Instruct) behind
+  # its OpenAI-compatible API — the platform's own model on its own
+  # GPU, as a first-class gateway route ("self-hosted" tenant) and
+  # as the serving endpoint for promoted adapters (LoRA enabled).
+  #   docker compose --profile vllm up -d
+  #   VLLM_BASE_URL=http://vllm:8000/v1 docker compose up -d agentgate
+  # GPU is the real deployment: the reservation below asks Docker for
+  # one NVIDIA GPU. CPU serving exists (swap the image for the CPU
+  # build) but is smoke-test-only — a 3B model on CPU answers in
+  # seconds-to-minutes, which demonstrates the wiring, not the
+  # product. Model weights download once into the vllm_cache volume.
+  # To serve a promoted adapter, mount it and name it, e.g.:
+  #   command: [..., "--enable-lora", "--lora-modules",
+  #             "agentgate-slm-qwen2.5-3b-lora-v1=/adapters/v1"]
+  # with the adapter directory volume-mounted at /adapters.
+  vllm:
+    image: vllm/vllm-openai:latest
+    profiles: ["vllm"]
+    command:
+      - --model
+      - Qwen/Qwen2.5-3B-Instruct
+      - --enable-lora
+      - --max-lora-rank
+      - "16"
+      - --port
+      - "8000"
+    ports:
+      # Host 8001 (the FINETUNED_MODEL_BASE_URL example value);
+      # the agentgate container reaches it as http://vllm:8000/v1.
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - vllm_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  # --- Observability profile (Chapter 4, ADR 0012) -------------------
+  # The Grafana LGTM stack, profile-gated so the default demo stays
+  # light and the scale-to-zero story holds: nothing here runs unless
+  # you ask for it.
+  #   docker compose --profile observability up -d
+  # Grafana on :3000 (admin password from GRAFANA_ADMIN_PASSWORD,
+  # demo default "agentgate-demo" — change it anywhere real).
+  # Prometheus/Alertmanager/Loki/Tempo bind to localhost only.
+  alloy:
+    image: grafana/alloy:latest
+    profiles: ["observability"]
+    command: ["run", "/etc/alloy/config.alloy", "--server.http.listen-addr=0.0.0.0:12345"]
+    volumes:
+      - ./infra/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - agentgate
+      - prometheus
+      - loki
+      - tempo
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-remote-write-receiver
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    profiles: ["observability"]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ./infra/observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    environment:
+      # A secret, injected — never committed. The default is a
+      # placeholder that delivers nowhere (see alertmanager.yml).
+      SLACK_ALERT_WEBHOOK_URL: ${SLACK_ALERT_WEBHOOK_URL:-https://hooks.slack.com/services/PLACEHOLDER}
+    ports:
+      - "127.0.0.1:9093:9093"
+
+  loki:
+    image: grafana/loki:latest
+    profiles: ["observability"]
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes:
+      - ./infra/observability/loki/loki-config.yml:/etc/loki/config.yml:ro
+      - loki_data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+
+  tempo:
+    image: grafana/tempo:latest
+    profiles: ["observability"]
+    command: ["-config.file=/etc/tempo/config.yml"]
+    volumes:
+      - ./infra/observability/tempo/tempo-config.yml:/etc/tempo/config.yml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["observability"]
+    environment:
+      # Demo credential, flagged as such: override via the secrets
+      # seam (env or OpenBao) anywhere beyond a laptop.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:<redacted>}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
 volumes:
   qdrant_storage:
   langfuse_db:
+  prometheus_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+  vllm_cache:

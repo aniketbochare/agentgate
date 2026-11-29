@@ -1,0 +1,73 @@
+// Grafana Alloy — the collector for the observability profile
+// (Chapter 4, ADR 0012). Alloy is Grafana's current OpenTelemetry
+// collector distribution; it replaced the Grafana Agent. One
+// collector, three signal paths:
+//
+//   traces : app --OTLP--> Alloy --OTLP--> Tempo
+//   metrics: app /metrics --scrape--> Alloy --remote-write--> Prometheus
+//   logs   : Docker container logs --loki.source.docker--> Alloy --> Loki
+//
+// The app's structured JSON logs already carry trace_id, which is
+// the join key Grafana uses between a Tempo trace and its Loki logs.
+
+otelcol.receiver.otlp "default" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = "tempo:4317"
+    tls {
+      insecure = true
+    }
+  }
+}
+
+prometheus.scrape "agentgate" {
+  targets = [
+    { __address__ = "agentgate:8000", job = "agentgate" },
+  ]
+  metrics_path = "/metrics"
+  scrape_interval = "15s"
+  forward_to = [prometheus.remote_write.prom.receiver]
+}
+
+prometheus.remote_write "prom" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+  }
+}
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

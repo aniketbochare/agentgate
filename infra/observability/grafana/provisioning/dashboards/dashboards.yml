@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: AgentGate
+    orgId: 1
+    folder: AgentGate
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

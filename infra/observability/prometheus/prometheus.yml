@@ -1,0 +1,21 @@
+# Prometheus for the AgentGate observability profile (Chapter 4).
+# Metrics arrive by remote-write from Grafana Alloy, which scrapes the
+# app's /metrics endpoint — Prometheus itself scrapes nothing here but
+# its own health. Alert rules live in alerts.yml and are evaluated
+# here; Alertmanager does the routing (../alertmanager/).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

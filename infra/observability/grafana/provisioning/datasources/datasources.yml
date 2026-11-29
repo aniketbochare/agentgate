@@ -1,0 +1,40 @@
+apiVersion: 1
+# Datasources for the observability profile (Chapter 4). Fixed uids
+# so the committed dashboards bind by uid, not by name. The wiring
+# that makes this one system rather than three: Tempo traces link to
+# Loki logs by trace id, and Loki log lines carry a derived trace_id
+# field that links back to Tempo.
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: true
+    jsonData:
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id":\s*"([a-f0-9]+)"'
+          url: "$${__value.raw}"
+          datasourceUid: tempo
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: true
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        tags:
+          - key: tenant
+      serviceMap:
+        datasourceUid: prometheus

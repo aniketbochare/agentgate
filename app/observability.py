@@ -157,15 +157,29 @@ def get_langfuse_callback():
     return _langfuse_callback
 
 
-def langchain_config(trace_id: str | None = None) -> dict:
-    """Invoke-config for LangChain/LangGraph runs: Langfuse callback when
-    configured (plus our trace_id as metadata), empty dict otherwise."""
+def langchain_config(trace_id: str | None = None, tenant: str | None = None) -> dict:
+    """Invoke-config for LangChain/LangGraph runs: the observability
+    callbacks (Langfuse when configured, LangSmith per-tenant tracer
+    when configured — both may ride the same run), plus trace_id and
+    tenant as metadata. Empty of callbacks when neither is set, which
+    is the offline default and changes nothing."""
     config: dict = {}
+    callbacks = []
     handler = get_langfuse_callback()
     if handler is not None:
-        config["callbacks"] = [handler]
+        callbacks.append(handler)
+    tracer = get_langsmith_tracer(tenant)
+    if tracer is not None:
+        callbacks.append(tracer)
+    if callbacks:
+        config["callbacks"] = callbacks
+    metadata = {}
     if trace_id:
-        config["metadata"] = {"trace_id": trace_id}
+        metadata["trace_id"] = trace_id
+    if tenant:
+        metadata["tenant"] = tenant
+    if metadata:
+        config["metadata"] = metadata
     return config
 
 
@@ -186,3 +200,71 @@ def trace_span(name: str, **metadata):
     except Exception:
         # Tracing must never break the product path.
         yield None
+
+
+# ---------------------------------------------------------------------------
+# LangSmith (Chapter 5, ADR 0013) — the hosted LLM observatory.
+#
+# LangSmith is LangChain's own tracing + evaluation platform. It is a
+# hosted SaaS (free tier): enabling it sends run data — prompts,
+# inputs, outputs — to LangSmith's cloud. That is a deliberate,
+# documented trade (SECURITY.md), never a silent default: with no
+# LANGSMITH_API_KEY, nothing in this section activates and every run
+# behaves exactly as before. The key resolves through the secrets
+# seam (env or the OpenBao document) like every other credential.
+#
+# Division of labour with the rest of the observability story:
+# Langfuse is the self-hosted LLM-tracing option behind the same
+# callback seam; OTel/LGTM (Chapter 4) sees system metrics/logs/
+# traces; LangSmith sees LLM runs and hosts the eval *dataset* —
+# while the local harness remains the CI gate. LangSmith is an
+# observatory, never a dependency: nothing in CI or the request path
+# requires it.
+# ---------------------------------------------------------------------------
+def langsmith_enabled(env: dict | None = None) -> bool:
+    env = os.environ if env is None else env
+    return bool((env.get("LANGSMITH_API_KEY") or "").strip())
+
+
+def langsmith_project_for(tenant: str | None) -> str:
+    """One LangSmith project per tenant — a tenant's runs are never
+    mixed into another tenant's observatory view."""
+    return f"agentgate-{tenant or 'default'}"
+
+
+def configure_langsmith(env: dict | None = None) -> bool:
+    """Turn on LangChain's LangSmith tracing when a key is present.
+
+    Sets LANGSMITH_TRACING for the process (LangChain's own switch)
+    unless the operator already set it explicitly. Returns whether
+    LangSmith is active. Called once from app.state after the secrets
+    overlay, so a vault-held key activates it exactly like an env one.
+    """
+    env = os.environ if env is None else env
+    if not langsmith_enabled(env):
+        return False
+    if not (env.get("LANGSMITH_TRACING") or "").strip():
+        os.environ["LANGSMITH_TRACING"] = "true"
+    log_event("langsmith_configured", project_pattern="agentgate-<tenant>")
+    return True
+
+
+# Injectable tracer factory: tests substitute a stub so no SDK client
+# (and no network) is involved; production builds the real tracer.
+_langsmith_tracer_factory = None
+
+
+def get_langsmith_tracer(tenant: str | None = None):
+    """A LangChainTracer bound to the tenant's LangSmith project, or
+    None when LangSmith is not configured (or the SDK is absent —
+    langsmith is an optional extra, lazily imported)."""
+    if not langsmith_enabled():
+        return None
+    if _langsmith_tracer_factory is not None:
+        return _langsmith_tracer_factory(langsmith_project_for(tenant))
+    try:
+        from langchain_core.tracers import LangChainTracer
+
+        return LangChainTracer(project_name=langsmith_project_for(tenant))
+    except Exception:
+        return None

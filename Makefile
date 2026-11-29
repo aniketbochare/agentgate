@@ -2,7 +2,7 @@
 # Prefers the project venv when it exists, like demo.sh does.
 PYTHON := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 
-.PHONY: setup run demo test eval lint docker-up docker-down mcp
+.PHONY: setup run demo test eval lint docker-up docker-down mcp mcp-http
 
 setup: ## Create .venv and install dependencies
 	python3 -m venv .venv
@@ -13,6 +13,9 @@ run: ## Serve the API + console on http://localhost:8000
 
 mcp: ## Serve the MCP server on stdio (needs the mcp extra: pip install -r requirements-optional.txt)
 	$(PYTHON) mcp/server.py
+
+mcp-http: ## Serve the MCP server over streamable HTTP (needs the mcp extra and AGENTGATE_MCP_TOKEN — refuses to start without it)
+	$(PYTHON) mcp/http_server.py
 
 demo: ## Scripted end-to-end demo (offline, must exit 0)
 	./demo.sh

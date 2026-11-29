@@ -4,7 +4,28 @@ All notable changes to AgentGate are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-11-29
+
+### Added — cheap vector stores (ADR 0004 amendment, 2026-11-29)
+
+- **Pinecone serverless store** behind the vector-store contract
+  (tenant isolation via namespaces; citation metadata stored on the
+  vectors and returned by the service), selected by
+  `VECTOR_STORE=pinecone`. Free tier / per-request pricing — the
+  hosted cheap option, no hourly endpoint.
+- **Elasticsearch / OpenSearch store** behind the same contract
+  (`dense_vector` kNN; tenant isolation via an index per tenant;
+  raw [0, 1] cluster scores converted back to cosine in the store),
+  selected by `VECTOR_STORE=elastic`. Self-hosted via Docker = $0.
+- **Cheap-first selection order** in `app.state.selected_store_kind`:
+  explicit `VECTOR_STORE` wins → Qdrant when `QDRANT_URL` is set →
+  in-memory. **Vertex Vector Search is now explicit-only**
+  (`VECTOR_STORE=vertex`); the Phase 3 inference from
+  `VERTEX_INDEX_ENDPOINT` is removed, so leftover env cannot switch
+  on an hourly-billing store.
+- Both new clients are optional extras (`pinecone`,
+  `elasticsearch` in `requirements-optional.txt`), lazily imported;
+  core requirements unchanged. Fake-tested like the other stores.
 
 ### Added — Phase 3: cloud seams and a deployable pipeline
 

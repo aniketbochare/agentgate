@@ -1,0 +1,3 @@
+# NimbusDesk Security and Single Sign-On
+
+NimbusDesk supports single sign-on through SAML 2.0 and OpenID Connect on the Enterprise plan. Supported identity providers include Okta, Microsoft Entra ID, and Google Workspace. SCIM provisioning is available on Enterprise plans, so users are created and deactivated automatically from your identity provider. All data is encrypted in transit with TLS 1.2 or higher and at rest with AES-256 encryption. NimbusDesk is SOC 2 Type II certified and GDPR compliant. Two-factor authentication is available on all plans and can be enforced for every agent by a workspace administrator. Passwords must be at least 12 characters and are stored using the bcrypt hashing algorithm.

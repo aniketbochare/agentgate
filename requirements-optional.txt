@@ -20,9 +20,15 @@ google-cloud-bigquery>=3.25
 # Pub/Sub event publisher (PUBSUB_TOPIC set).
 google-cloud-pubsub>=2.21
 
-# Vertex AI Vector Search store (VERTEX_INDEX_ENDPOINT set) and the
+# Vertex AI Vector Search store (VECTOR_STORE=vertex) and the
 # Vertex route's ADC stack.
 google-cloud-aiplatform>=1.64
+
+# Pinecone serverless vector store (VECTOR_STORE=pinecone).
+pinecone>=5.0
+
+# Elasticsearch / OpenSearch vector store (VECTOR_STORE=elastic).
+elasticsearch>=8.0
 
 # MCP server (python mcp/server.py). Pinned to the 1.x line: the
 # in-process test transport and FastMCP surface the repo tests against

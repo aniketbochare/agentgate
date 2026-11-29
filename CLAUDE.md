@@ -23,6 +23,12 @@ app/
                runtime.py (hand-rolled reference implementation), tools.py
   evals/       golden set + metrics + run.py (the CI gate)
   guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
+  events.py    conversation.completed publisher seam (NullPublisher default)
+  gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)
+  rag/vertex_store.py  Vertex AI Vector Search store (env-selected)
+mcp/           MCP server: handlers.py (service-layer tools, SDK-free) +
+               server.py (FastMCP wiring, lazy SDK import)
+infra/         Terraform for the GCP demo deployment (docs/deployment.md)
 web/           index.html + app.js + style.css (no build step, no framework)
 tests/         pytest suite — offline only, fakes for every external call
 ```
@@ -88,6 +94,12 @@ Use the project venv (`.venv/bin/python`) if the system python lacks deps.
   Cloudflare User-Agent requirement).
 - Heavy/optional imports (langchain, langgraph, qdrant, langfuse, litellm)
   are imported lazily or guarded, so the core runs without them.
+- Phase 3 dependencies (presidio-analyzer, google-cloud-*, the mcp SDK)
+  live ONLY in `requirements-optional.txt`, imported lazily at their
+  env-gated seams (ADR 0007). Core `requirements.txt` does not grow for
+  a cloud integration; if a seam can't work that way, it stays a seam
+  with fake-tested code and the dependency stays opt-in. CI installs
+  core only — that is what enforces this.
 - Every new provider/integration ships with offline tests in the same
   change. Route changes update `README.md`'s routing tables in the same
   change.

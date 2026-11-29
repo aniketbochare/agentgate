@@ -1,0 +1,30 @@
+# Optional extras — Phase 3 seams. NOTHING in this file is required to
+# run, test, demo or deploy the platform: every entry backs exactly one
+# env-gated integration, is imported lazily at the seam that uses it,
+# and the platform boots and behaves identically without it. Install
+# only the line for a seam you are actually enabling:
+#
+#   pip install -r requirements-optional.txt        # all of them
+#
+# The core requirements.txt footprint is a deliberate design constraint
+# (see docs/deployment.md): a demo that needs forty packages to boot is
+# a demo that doesn't boot in the room.
+
+# Presidio PII engine for the guardrails (GUARDRAILS_PII=presidio).
+# Also needs its spaCy model: python -m spacy download en_core_web_lg
+presidio-analyzer>=2.2
+
+# BigQuery ledger sink (BIGQUERY_DATASET set).
+google-cloud-bigquery>=3.25
+
+# Pub/Sub event publisher (PUBSUB_TOPIC set).
+google-cloud-pubsub>=2.21
+
+# Vertex AI Vector Search store (VERTEX_INDEX_ENDPOINT set) and the
+# Vertex route's ADC stack.
+google-cloud-aiplatform>=1.64
+
+# MCP server (python mcp/server.py). Pinned to the 1.x line: the
+# in-process test transport and FastMCP surface the repo tests against
+# are 1.x APIs.
+mcp>=1.2,<2

@@ -30,10 +30,26 @@ Storage is in-memory and tenant-scoped, like the rest of the demo
 state; every completed survey also emits a `survey.completed`
 analytics event through the platform's event publisher seam
 (fire-and-forget, failure-isolated, like `conversation.completed`).
+
+Durability (ADR 0018, closing design-doc gap G-4): surveys now get
+the ledger's sink treatment. With `SURVEY_JSONL_PATH` set, every
+record is also appended to a JSONL file, and the service reloads
+from it at construction — a restart no longer silently deletes the
+CSAT dataset the fine-tuning flywheel runs on. The sink is a seam
+(`SurveySink`), shaped exactly like the ledger's, so a Postgres
+implementation later is a construction change. Failure posture is
+the ledger's too: a sink failure is counted (`sink_errors`), never
+raised into the submission path — durability is observability-grade
+plumbing, and a customer who just rated a resolution must not see
+an error because a disk write failed.
 """
 from __future__ import annotations
 
+import json
+import os
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .gateway import Gateway, Message
 from .guardrails import GuardrailScreen
@@ -109,13 +125,108 @@ class LexiconSentimentScorer:
         return {"label": "neutral", "score": 0.0}
 
 
+# ----------------------------------------------------------------------
+# Durability sink (ADR 0018) — the ledger sink's pattern, applied to
+# survey records: append-only JSONL on local disk, env-selected,
+# inert when unconfigured.
+# ----------------------------------------------------------------------
+SURVEY_JSONL_ENV = "SURVEY_JSONL_PATH"
+
+
+class SurveySink:
+    """Sink contract: append one record, load them all back, and
+    replace the whole contents (the erasure path — a tenant purge
+    rewrites the file without that tenant's records)."""
+
+    def append(self, record: dict) -> None:
+        raise NotImplementedError
+
+    def load(self) -> list[dict]:
+        raise NotImplementedError
+
+    def replace_all(self, records: list[dict]) -> None:
+        raise NotImplementedError
+
+
+class JsonlSurveySink(SurveySink):
+    """One JSON object per line. Appends open the file per write —
+    crash-safe without fsync bookkeeping, the right trade at demo
+    volume, exactly as JsonlLedgerSink argues. `replace_all` writes
+    a temp file and renames over the original (the registry's
+    atomic-write pattern), so a crash mid-purge cannot leave a
+    half-erased file."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def append(self, record: dict) -> None:
+        line = json.dumps(record)
+        with self._lock, self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
+    def load(self) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        records = []
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line:
+                records.append(json.loads(line))
+        return records
+
+    def replace_all(self, records: list[dict]) -> None:
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        with self._lock:
+            tmp.write_text(
+                "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8"
+            )
+            os.replace(tmp, self.path)
+
+
+def build_survey_sink(env: dict | None = None) -> SurveySink | None:
+    """Env-selected sink factory. None when SURVEY_JSONL_PATH is
+    unset, which reproduces the pre-ADR-0018 in-memory behaviour."""
+    env = os.environ if env is None else env
+    path = (env.get(SURVEY_JSONL_ENV) or "").strip()
+    return JsonlSurveySink(path) if path else None
+
+
 class SurveyService:
-    def __init__(self, *, gateway: Gateway, screen: GuardrailScreen | None = None, publisher=None, scorer=None):
+    def __init__(
+        self,
+        *,
+        gateway: Gateway,
+        screen: GuardrailScreen | None = None,
+        publisher=None,
+        scorer=None,
+        sink: SurveySink | None = None,
+    ):
         self.gateway = gateway
         self.screen = screen or GuardrailScreen()
         self.publisher = publisher  # events.EventPublisher or None
         self.scorer = scorer or GatewaySentimentScorer(gateway)
         self._records: dict[str, list[dict]] = {}  # tenant -> [record]
+        # Durability (ADR 0018): an explicit sink wins; otherwise the
+        # env factory decides (None = in-memory only, as before).
+        self.sink = sink if sink is not None else build_survey_sink()
+        self.sink_errors = 0
+        if self.sink is not None:
+            self._restore()
+
+    def _restore(self) -> None:
+        """Reload durable records at construction. A sink that
+        cannot be read degrades to empty with the failure counted
+        and logged — the service must still start (a survey outage
+        is bad; an API outage because of surveys is worse)."""
+        try:
+            for record in self.sink.load():
+                tenant = record.get("tenant")
+                if tenant:
+                    self._records.setdefault(tenant, []).append(record)
+        except Exception:
+            self.sink_errors += 1
 
     # ------------------------------------------------------------------
     # The offer rule
@@ -164,6 +275,14 @@ class SurveyService:
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         self._records.setdefault(tenant, []).append(record)
+        if self.sink is not None:
+            try:
+                self.sink.append(record)
+            except Exception:
+                # Counted, never raised (the ledger sink's posture):
+                # the record is safe in memory; the durable copy has
+                # a gap, and the counter is how an operator knows.
+                self.sink_errors += 1
         if self.publisher is not None:
             try:
                 self.publisher.publish(
@@ -182,6 +301,20 @@ class SurveyService:
 
     def list(self, tenant: str) -> list[dict]:
         return list(self._records.get(tenant, []))
+
+    def purge_tenant(self, tenant: str) -> int:
+        """Remove every record belonging to `tenant` (tenant
+        erasure, ADR 0017) — from memory and, when a sink is
+        configured, from the durable copy too (rewritten without
+        the tenant's records, so a restart cannot resurrect them).
+        Returns how many records were removed. A sink rewrite
+        failure propagates: erasure must never report success for
+        a durable copy it failed to purge."""
+        removed = self._records.pop(tenant, [])
+        if self.sink is not None and removed:
+            remaining = [r for records in self._records.values() for r in records]
+            self.sink.replace_all(remaining)
+        return len(removed)
 
     def summary(self, tenant: str) -> dict:
         records = self._records.get(tenant, [])

@@ -1,0 +1,18 @@
+# Architecture Decision Records
+
+Decisions that shaped AgentGate, recorded when they were made, in the
+voice of the engineer who made them. Each record states the context, the
+decision, and the consequences we accepted — including the ones that hurt.
+
+| # | Decision |
+|---|----------|
+| [0001](0001-build-the-gateway-own-the-policy-layer.md) | Build the gateway, own the policy layer |
+| [0002](0002-litellm-as-transport-not-router.md) | LiteLLM as transport, not router |
+| [0003](0003-langgraph-for-agent-handoffs.md) | LangGraph for agent handoffs |
+| [0004](0004-qdrant-with-managed-vertex-option.md) | Qdrant, with a managed Vertex option |
+| [0005](0005-rule-based-guardrails-first.md) | Rule-based guardrails first |
+| [0006](0006-cost-ladder-routing.md) | Cost-ladder routing |
+
+The design these decisions add up to is written up as
+[RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),
+which links back here from its Alternatives considered section.

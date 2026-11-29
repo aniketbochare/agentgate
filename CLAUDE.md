@@ -1,0 +1,99 @@
+# AgentGate — instructions for AI coding assistants
+
+AgentGate is a multi-tenant GenAI bot platform: an LLM gateway (routing,
+fallback, circuit breakers, rate limiting, cache, cost ledger), a versioned
+Prompt Library, RAG (LangChain over in-memory or Qdrant stores), a LangGraph
+agent with human-in-the-loop interrupts, an eval harness that gates CI, and
+a no-build-step web console (`web/`). It must demo and test **fully offline**
+on a deterministic mock provider; real services activate only via env vars.
+
+## Architecture map
+
+```
+app/
+  gateway/     providers.py (Mock/OpenAI/Anthropic/Gemini/xAI/LiteLLM),
+               router.py (Gateway: policy pipeline + route tables),
+               models.py (Message/Completion + ESTIMATED_PRICES_PER_1M),
+               resilience.py (breakers, token bucket, cache), ledger.py
+  prompts/     Prompt Library: versioned templates, experiments, rollback
+  rag/         store.py (in-memory VectorStore + RagService),
+               qdrant_store.py, embeddings.py (hashing | Gemini),
+               chain.py (LangChain: GatewayChatModel -> gateway -> answer)
+  agents/      graph.py (LangGraph StateGraph, interrupt() handoff),
+               runtime.py (hand-rolled reference implementation), tools.py
+  evals/       golden set + metrics + run.py (the CI gate)
+  guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
+web/           index.html + app.js + style.css (no build step, no framework)
+tests/         pytest suite — offline only, fakes for every external call
+```
+
+Key seam: **everything generates through the Gateway.** LangChain uses
+`GatewayChatModel` (a `BaseChatModel` over `Gateway.chat`), LangGraph tools
+call the RAG services, the API calls the gateway. Never call a provider SDK
+from feature code.
+
+## Invariants — do not break these
+
+1. **Offline by default.** With zero env keys set: the full test suite
+   passes, `python -m app.evals.run` exits 0, `./demo.sh` exits 0, and the
+   server boots and serves the console. New integrations must be env-gated
+   with a working offline fallback (mock provider / in-memory store /
+   hashing embedder / no-op tracing).
+2. **No network in tests.** Fake HTTP at the `httpx` layer, fake `litellm`
+   via `sys.modules`, Qdrant via its `:memory:` client. If a test needs a
+   key or a socket, it is written wrong.
+3. **The gateway contract.** Providers implement
+   `complete(messages, model, tenant) -> Completion` and
+   `stream_complete(...) -> Iterator[str]` (generator returning the final
+   `Completion` via `StopIteration.value`). All policy (guardrails, rate
+   limit, cache, breaker, ledger) lives in `Gateway`/`router.py` — never
+   inside a provider.
+4. **One policy layer.** LiteLLM is transport only; its internal
+   Router/fallback is deliberately unused. Same rule for any future
+   transport.
+5. **The eval gate is a gate.** If you change prompts, retrieval, chunking
+   or the mock's grounding behaviour, run the eval; a red gate means the
+   change is not done. Do not lower thresholds to make it pass — fix the
+   behaviour or extend the golden set deliberately (see the
+   `run-the-eval-gate` skill).
+6. **Costs are estimates and labelled as such.** Prices live only in
+   `ESTIMATED_PRICES_PER_1M` (`app/gateway/models.py`). Account facts
+   (Groq free tier = $0, Gemini credits) are documented where encoded.
+7. **Model availability is config.** Provider default models come from
+   helpers (`default_gemini_model()`, `default_groq_model()`) with env
+   overrides (`AGENTGATE_GEMINI_MODEL`, `AGENTGATE_GROQ_MODEL`) — never
+   hardcode a model name in a route or a test when a helper exists.
+8. **Never hardcode or commit an API key.** Keys come from env vars only;
+   the console's ElevenLabs key is typed into the page and used
+   browser-side only.
+
+## How to run things
+
+```bash
+python -m pytest -q              # full suite (offline)
+python -m app.evals.run          # eval gate — must exit 0
+./demo.sh                        # scripted end-to-end demo (offline)
+uvicorn app.main:app --port 8000 # server + console at http://localhost:8000
+docker compose up qdrant -d      # optional local Qdrant (then set QDRANT_URL)
+```
+
+Use the project venv (`.venv/bin/python`) if the system python lacks deps.
+
+## Coding conventions
+
+- Plain, readable Python over clever Python; the platform core is
+  deliberately hand-rolled and commented at decision points (read the
+  docstrings before refactoring — several encode live-verified facts about
+  provider behaviour, e.g. Anthropic's stream usage events, Groq's
+  Cloudflare User-Agent requirement).
+- Heavy/optional imports (langchain, langgraph, qdrant, langfuse, litellm)
+  are imported lazily or guarded, so the core runs without them.
+- Every new provider/integration ships with offline tests in the same
+  change. Route changes update `README.md`'s routing tables in the same
+  change.
+- Response shapes are contracts: `/rag/query`, `/agents/run`,
+  `/agents/resume` and the `Completion` dataclass keep their fields; the
+  console and evals depend on them.
+- Per-tenant state is resolved through factories in `app/state.py`
+  (`store_factory(tenant)`) — do not add module-level singletons for
+  tenant data.

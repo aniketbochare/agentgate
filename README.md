@@ -223,6 +223,19 @@ The console is also deployable as a static site on **Vercel** (`web/vercel.json`
 
 Set `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ optional `LANGFUSE_HOST`) and two things attach automatically: a Langfuse callback handler on every LangChain/LangGraph run, and spans around gateway calls (`app/observability.py`) — one trace per conversation, prompt to cost. Unset, everything runs untraced with zero errors. Langfuse was chosen over LangSmith because it is open-source, self-hostable and has a usable free tier; LangSmith is the more polished hosted product and would attach at the same callback seam — the integration cost is one handler class either way, which is exactly why the seam exists.
 
+### Secrets: env by default, OpenBao when you want a vault
+
+Out of the box, keys come from environment variables — the offline demo needs nothing else. Set `OPENBAO_ADDR` and startup changes source: before the gateway is built, the app authenticates to a self-hosted [OpenBao](https://openbao.org) vault (a token for dev, AppRole for machines), reads one KV v2 document (`secret/data/agentgate`), and overlays those values onto its config — vault wins where it holds a key, env fills the gaps, and an unreachable vault degrades to env with a structured warning instead of crashing the demo (`app/secrets/`, [ADR 0008](docs/adr/0008-openbao-for-secrets.md)).
+
+```bash
+docker compose --profile openbao up -d     # dev-mode vault on :8200 (demo only)
+./scripts/seed-vault.sh                    # KV v2 + least-privilege policy + placeholder keys
+export OPENBAO_ADDR=http://localhost:8200 OPENBAO_TOKEN=dev-only-root-token
+uvicorn app.main:app --port 8000
+```
+
+The app's policy (`infra/openbao/agentgate-policy.hcl`) is read-only on its own document — no list, no metadata, no writes — and the seed script enables the **file audit device** so every read leaves a record. Why OpenBao and not HashiCorp Vault: Vault relicensed to the BSL in 2023, so OpenBao — the Linux Foundation fork of its last open-source release, same API, MPL-2.0 — is the one whose custody and licence need no position paper. Production honesty: dev mode is a demo shape (in-memory, auto-unsealed, well-known root token); a real deployment runs `infra/openbao/config.hcl` with a managed unseal story, and on Cloud Run the pragmatic pattern remains Secret Manager or an externally hosted vault — a scale-to-zero service can't host its own always-on vault (ADR 0008).
+
 ### Demo with real keys (demo2)
 
 ```bash
@@ -259,6 +272,7 @@ Every concept below is implemented for real (not stubbed), in the file listed, w
 | **LiteLLM transport** — one provider class carrying LiteLLM model strings (`gemini/…`, `anthropic/…`, `xai/…`, `openai/…`), so a tenant route can name any of 100+ models; used as transport only — AgentGate's router keeps policy, LiteLLM's own Router stays unused | `LiteLLMProvider` in `app/gateway/providers.py`; example tenants `acme` / `globex` / `initech` installed in `app/gateway/router.py` | A LiteLLM proxy deployment for centralised key management — the provider's call shape doesn't change |
 | **Guardrails** — input screen before the gateway call: prompt-injection patterns (ignore-previous-instructions, system-prompt extraction, role override) block with HTTP 400 + the rule id (offending content is never echoed); SSN / credit-card shapes are redacted and the request proceeds; an input-length budget blocks context-stuffing | `app/guardrails/screen.py`, enforced in `app/api.py`; hit counters in `/gateway/stats` | The Presidio PII engine already ships as an option (`GUARDRAILS_PII=presidio`, optional extra — detections block as `PII_PRESIDIO.*`, with a logged fallback to rules); still roadmap: model-based classifiers under the regex layer (regex is trivially evadable), output screening, per-tenant policy packs, human review queues |
 | **Observability / trace propagation** — every request gets a trace id (caller's `X-Trace-Id` honoured, else a fresh uuid), returned on the response header and embedded in gateway/RAG/agent response bodies; every gateway call emits one JSON-lines log record (trace id, tenant, provider, model, tokens, cost, latency, cache hit, breaker state); Langfuse spans/callbacks layer on top when configured (see below) | `app/observability.py`; middleware in `app/main.py`; log calls in `app/gateway/router.py` | OpenTelemetry: spans instead of log fields, context propagated into provider calls, logs/traces exported to a collector — this module is the seam where it plugs in |
+| **Secrets (OpenBao)** — provider keys resolve at startup through a provider seam: env by default; when `OPENBAO_ADDR` is set, a self-hosted OpenBao vault (KV v2, token or AppRole auth, least-privilege read-only policy, file audit device) overlays the environment before the gateway is constructed; an unreachable vault degrades to env with a structured warning, never a crash | `app/secrets/`; policy + server config in `infra/openbao/`; seeding in `scripts/seed-vault.sh`; wiring in `app/state.py` | GCP Secret Manager (already the Terraform'd option) or an externally hosted vault — a scale-to-zero service can't host its own always-on vault; dynamic secrets + lease renewal would attach at the same seam (ADR 0008) |
 | **Prompt versioning & experiments** — immutable versions, activate/rollback, deterministic hash-split experiments | `app/prompts/store.py` | Approval workflows and scheduled activations; the data model doesn't change |
 | **Eval gate** — golden set scored on faithfulness / relevance / context precision + a judge interface; CI fails below thresholds | `app/evals/` | A real judge model with periodic human calibration of the judge itself |
 
@@ -397,6 +411,8 @@ app/
   api.py           thin HTTP layer over the subsystems
   state.py         construction + seeded prompts + env-selected wiring
   observability.py trace ids + JSON-lines logging + Langfuse hooks
+  secrets/         secrets-provider seam: env default; OpenBao vault
+                   overlay when OPENBAO_ADDR is set (ADR 0008)
   events.py        conversation.completed publisher seam (NullPublisher
                    default, Pub/Sub when PUBSUB_TOPIC is set)
   gateway/         providers (mock/Gemini/Anthropic/xAI/OpenAI/LiteLLM),
@@ -422,7 +438,8 @@ infra/             Terraform for the GCP demo deployment (ADR 0007)
 data/sample_docs/  five fictional NimbusDesk policy docs for the demo/evals
 tests/             pytest suite (see Testing above for the count)
 demo.py / demo.sh  end-to-end offline demo against the real server
-Dockerfile, docker-compose.yml (app + Qdrant, optional Langfuse profile),
+Dockerfile, docker-compose.yml (app + Qdrant, optional Langfuse and
+                   OpenBao profiles),
 .github/workflows/ (ci.yml + deploy.yml), .gitlab-ci.yml
 requirements.txt (core) · requirements-optional.txt (Phase 3 extras)
 ```
@@ -430,7 +447,7 @@ requirements.txt (core) · requirements-optional.txt (Phase 3 extras)
 ## Project docs
 
 - [`docs/rfcs/0001-agentgate-platform-design.md`](docs/rfcs/0001-agentgate-platform-design.md) — the platform design RFC: motivation, goals/non-goals, component and data-model diagrams, the eval gate, deployment shapes, risks and rollout
-- [`docs/adr/`](docs/adr/) — architecture decision records: why the gateway is hand-built, why LiteLLM is transport-only, LangGraph for handoffs, Qdrant, rule-based guardrails, cost-ladder routing, Phase 3 cloud seams
+- [`docs/adr/`](docs/adr/) — architecture decision records: why the gateway is hand-built, why LiteLLM is transport-only, LangGraph for handoffs, Qdrant, rule-based guardrails, cost-ladder routing, Phase 3 cloud seams, OpenBao for secrets
 - [`docs/deployment.md`](docs/deployment.md) — the deployment design record: cost model under the sub-$100 ceiling, Workload Identity Federation setup, the deploy runbook, trade-offs and failure modes
 - [`infra/`](infra/) — Terraform for the demo deployment, with its own apply/teardown runbook
 - [`mcp/README.md`](mcp/README.md) — the MCP server: tools, host configuration for Claude Code / Claude Desktop, design notes

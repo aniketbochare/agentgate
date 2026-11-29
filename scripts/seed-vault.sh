@@ -53,14 +53,27 @@ if bao kv get secret/agentgate >/dev/null 2>&1; then
   echo "    already exists — leaving its values untouched"
 else
   bao kv put secret/agentgate \
-    ANTHROPIC_API_KEY=placeholder-replace-me \
-    GEMINI_API_KEY=placeholder-replace-me \
-    XAI_API_KEY=placeholder-replace-me \
-    GROQ_API_KEY=placeholder-replace-me \
-    PINECONE_API_KEY=placeholder-replace-me \
-    ELASTIC_API_KEY=placeholder-replace-me
+    ANTHROPIC_API_KEY=PLACEHOLDER \
+    GEMINI_API_KEY=PLACEHOLDER \
+    XAI_API_KEY=PLACEHOLDER \
+    GROQ_API_KEY=PLACEHOLDER \
+    FIREWORKS_API_KEY=PLACEHOLDER \
+    NEBIUS_API_KEY=PLACEHOLDER \
+    TOGETHER_API_KEY=PLACEHOLDER \
+    PINECONE_API_KEY=PLACEHOLDER \
+    ELASTIC_API_KEY=PLACEHOLDER \
+    AGENTGATE_MCP_TOKEN=PLACEHOLDER \
+    AGENTGATE_API_KEY=PLACEHOLDER \
+    FINETUNED_API_KEY=PLACEHOLDER \
+    VLLM_API_KEY=PLACEHOLDER \
+    ELEVENLABS_API_KEY=PLACEHOLDER \
+    SPEECH_STT_API_KEY=PLACEHOLDER \
+    SPEECH_TTS_API_KEY=PLACEHOLDER \
+    SLACK_ALERT_WEBHOOK_URL=PLACEHOLDER \
+    GRAFANA_ADMIN_PASSWORD=PLACEHOLDER \
+    LANGSMITH_API_KEY=PLACEHOLDER \
+    BRAINTRUST_API_KEY=PLACEHOLDER
 fi
-
 echo "==> File audit device (every secret read leaves a record)"
 if bao audit list -format=json 2>/dev/null | grep -q '"file/"'; then
   echo "    already enabled — skipping"

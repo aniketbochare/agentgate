@@ -28,5 +28,38 @@ services:
     volumes:
       - qdrant_storage:/qdrant/storage
 
+  # Optional self-hosted Langfuse (v2 line: one app container + Postgres).
+  # Not part of the default stack — start it only when you want traces
+  # without a Langfuse Cloud account:
+  #   docker compose --profile langfuse up -d
+  # then create a project in the UI at http://localhost:3000 and set
+  # LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_HOST=http://langfuse:3000
+  # on the agentgate service. Demo-grade only: default credentials and a
+  # named volume, no backups, no HA.
+  langfuse-db:
+    image: postgres:16-alpine
+    profiles: ["langfuse"]
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_db:/var/lib/postgresql/data
+
+  langfuse:
+    image: langfuse/langfuse:2
+    profiles: ["langfuse"]
+    depends_on:
+      - langfuse-db
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://langfuse:langfuse@langfuse-db:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: demo-only-change-me
+      SALT: demo-only-change-me
+      TELEMETRY_ENABLED: "false"
+
 volumes:
   qdrant_storage:
+  langfuse_db:

@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.gitlab-ci.yml
+.env
+.env.*
+!.env.example
+tests/
+demo.py

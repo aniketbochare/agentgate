@@ -1,0 +1,5 @@
+# NimbusDesk Mobile App Troubleshooting
+
+The NimbusDesk mobile app requires iOS 16 or later, or Android 12 or later. Versions older than 4.2 do not support push notifications for new ticket assignments. If push notifications stop arriving, first check that notifications are enabled for NimbusDesk in the device settings, then sign out of the app and sign back in to refresh the device token. Battery optimization on Android can delay notifications by up to 15 minutes; excluding NimbusDesk from battery optimization restores real-time delivery.
+
+The app works offline for reading tickets that were opened while online. Replies composed offline are queued and sent automatically when the connection returns, and queued replies are held for up to 48 hours before they expire. Attachments larger than 25 MB cannot be uploaded from the mobile app and must be added from the desktop workspace. If the app crashes on launch after an update, clearing the app cache from the device settings resolves most cases; a reinstall does not delete any workspace data because tickets and settings are stored server-side.

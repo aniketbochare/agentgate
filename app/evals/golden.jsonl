@@ -10,3 +10,7 @@
 {"id": "rag-support-hours", "type": "rag", "question": "When is support available on the Starter plan?", "relevant_docs": ["support-sla"], "expected_keywords": ["24 hours", "5 days"]}
 {"id": "prompt-render-default", "type": "prompt", "tenant": "default", "name": "support-assistant", "variables": {"product": "NimbusDesk"}, "expected_keywords": ["NimbusDesk", "concise"]}
 {"id": "prompt-render-other-product", "type": "prompt", "tenant": "default", "name": "support-assistant", "variables": {"product": "AcmeHelp"}, "expected_keywords": ["AcmeHelp", "support assistant"]}
+{"id": "rag-api-rate-limit", "type": "rag", "question": "What is the API rate limit per workspace token?", "relevant_docs": ["api-rate-limits"], "expected_keywords": ["600", "rate limit"]}
+{"id": "rag-webhook-retries", "type": "rag", "question": "How many times does NimbusDesk retry a failed webhook delivery?", "relevant_docs": ["api-rate-limits"], "expected_keywords": ["5 times", "24 hours"]}
+{"id": "rag-account-lockout", "type": "rag", "question": "What happens after too many failed login attempts?", "relevant_docs": ["account-access"], "expected_keywords": ["10", "locked"]}
+{"id": "rag-incident-updates", "type": "rag", "question": "How often are updates posted to the status page during a Sev-1 incident?", "relevant_docs": ["incident-communications"], "expected_keywords": ["30 minutes", "status page"]}

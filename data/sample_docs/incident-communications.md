@@ -1,0 +1,5 @@
+# NimbusDesk Incident Communications and Status Page
+
+NimbusDesk publishes service health on its public status page at status.nimbusdesk.example, covering the web app, API, live chat, and email ingestion as separate components. Workspace admins can subscribe to status updates by email or webhook for any component. During a Sev-1 incident (service down or data at risk), updates are posted to the status page every 30 minutes until resolution. During a Sev-2 incident (a major feature degraded), updates are posted every 2 hours. Sev-3 incidents (minor or cosmetic issues) are updated once per business day.
+
+Every incident closes with a written postmortem published to the status page within 5 business days, covering impact, root cause, and the remediation steps taken. Enterprise customers also receive the postmortem directly from their success manager. Customers do not need to open a support ticket to report an outage that is already on the status page; tickets opened during a published incident are linked to it and answered with the same updates, so the support queue stays focused on issues the status page does not cover.

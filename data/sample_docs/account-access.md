@@ -1,0 +1,5 @@
+# NimbusDesk Account Access and Password Reset
+
+Agents can reset their password from the sign-in page by choosing Forgot password; the reset link is sent to the account email and expires after 60 minutes. Workspace admins can also send a reset link to any agent from Settings, Team, by choosing Reset password on the agent row. Passwords must be at least 12 characters and cannot match any of the previous 5 passwords used on the account.
+
+After 10 failed login attempts, the account is locked for 30 minutes, and the account owner is notified by email. An admin can unlock an account immediately from the same Team settings page. If two-factor authentication is enabled and the authenticator device is lost, a workspace admin can issue a one-time recovery code; recovery codes are valid for a single sign-in and expire after 24 hours. NimbusDesk support cannot reset passwords or bypass two-factor authentication on behalf of users, including for workspace owners — account recovery always requires access to the account email or an admin-issued recovery code.

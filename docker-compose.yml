@@ -18,6 +18,11 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      # Secrets vault (ADR 0008): set OPENBAO_ADDR to turn the overlay
+      # on — from this container the compose service is http://openbao:8200,
+      # from the host it is http://localhost:8200. Unset = env-only.
+      OPENBAO_ADDR: ${OPENBAO_ADDR:-}
+      OPENBAO_TOKEN: ${OPENBAO_TOKEN:-}
     depends_on:
       - qdrant
 
@@ -59,6 +64,34 @@ services:
       NEXTAUTH_SECRET: demo-only-change-me
       SALT: demo-only-change-me
       TELEMETRY_ENABLED: "false"
+
+  # Optional self-hosted OpenBao secrets vault (ADR 0008). Not part of
+  # the default stack — start it only when you want the app to read its
+  # provider keys from a vault instead of plain env vars:
+  #   docker compose --profile openbao up -d
+  #   ./scripts/seed-vault.sh          # KV v2 + policy + placeholder keys
+  # then set OPENBAO_ADDR + OPENBAO_TOKEN=dev-only-root-token on the
+  # agentgate service (see its environment block) and restart it.
+  # DEMO ONLY: dev mode is in-memory, auto-unsealed, and the root token
+  # is well-known by design — anyone holding it owns the vault. A real
+  # deployment runs the server config in infra/openbao/config.hcl with
+  # managed unseal and durable storage; see ADR 0008 for why Cloud Run
+  # keeps Secret Manager instead.
+  openbao:
+    image: openbao/openbao:latest
+    profiles: ["openbao"]
+    command: server -dev -dev-listen-address=0.0.0.0:8200 -dev-root-token-id=dev-only-root-token
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    ports:
+      - "8200:8200"
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "bao", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 volumes:
   qdrant_storage:

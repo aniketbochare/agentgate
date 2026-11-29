@@ -21,6 +21,9 @@ decision, and the consequences we accepted — including the ones that hurt.
 | [0013](0013-langchain-ecosystem.md) | The LangChain ecosystem: LangSmith as observatory, never as gate |
 | [0014](0014-inference-and-mlops.md) | Inference & MLOps: vLLM self-hosting, canary rollouts, a deliberately boring registry |
 | [0015](0015-tenant-boundaries.md) | Tenant boundaries: structural isolation gets a credential layer |
+| [0016](0016-budget-caps.md) | Budget caps: the control half of cost governance |
+| [0017](0017-tenant-erasure.md) | Tenant erasure: one operation, every store, an honest ledger policy |
+| [0018](0018-survey-durability.md) | Survey durability: the ledger's sink treatment for the flywheel's fuel |
 
 The design these decisions add up to is written up as
 [RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),

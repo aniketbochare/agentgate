@@ -55,6 +55,20 @@ app/
                through via api.enforce_tenant; enforcement is active
                iff AGENTGATE_TENANT_KEYS is set; cross-tenant denial
                is 404 (non-disclosure), never 403
+  gateway/budget.py  per-tenant budget caps (ADR 0016):
+               AGENTGATE_TENANT_BUDGETS; enforcer fed by the ledger
+               via Gateway._record, enforced pre-flight AFTER the
+               cache (hits are free, never blocked); hard reject
+               (BudgetExceeded -> API 402), never silent downgrade
+  erasure.py   tenant erasure (ADR 0017): walks every store seam,
+               per-store report, partial is reported never hidden;
+               ledger is retained + anonymized (tombstone "erased"),
+               never deleted; audit log is counts-only; endpoint
+               behind require_promotion_key (fail closed)
+  surveys.py sink  survey durability (ADR 0018): SURVEY_JSONL_PATH
+               selects JsonlSurveySink; service reloads at boot;
+               sink failures counted (sink_errors), never raised —
+               except in purge_tenant, where they propagate
   guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
   events.py    conversation.completed publisher seam (NullPublisher default)
   gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)

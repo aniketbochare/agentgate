@@ -6,6 +6,62 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+### Added
+
+- **Per-tenant budget caps (ADR 0016, gap G-1)** — the rate
+  limiter throttled how fast a tenant could spend; nothing bounded
+  how much. New `app/gateway/budget.py`: `AGENTGATE_TENANT_BUDGETS`
+  (secrets seam) configures per-tenant USD ceilings; the enforcer
+  is fed by the cost ledger itself (`Gateway._record`) and checks
+  pre-flight in `chat`/`chat_stream` — at the cap the call is
+  refused before any provider spend (API: **HTTP 402**, distinct
+  from 429), a call that starts under the cap always completes, an
+  80% crossing emits a one-time warning event + metrics, and cache
+  hits (cost $0) are never blocked. Silent downgrade-routing was
+  considered and rejected in the ADR. `/gateway/stats` gains a
+  `budgets` section, tenant-filtered under ADR 0015.
+- **Tenant erasure (ADR 0017, gap G-3)** — one admin operation
+  (`POST /admin/tenants/{tenant}/erase`, behind the fail-closed
+  promotion gate; CLI `python -m app.erasure`) purges a tenant
+  from every store: vector store + KB registry, Prompt Library,
+  surveys (memory and sink), agent threads/checkpoints, response
+  cache, canary config, fine-tuning registry, dataset artifacts.
+  Per-store results are reported — a partial erasure is `partial`,
+  never a dressed-up success — and a counts-only audit record (no
+  tenant content, no model ids) is appended to the erasure audit
+  log (`ERASURE_AUDIT_PATH`). **The ledger is retained and
+  anonymized** (tenant attribution replaced with the shared
+  tombstone `erased`): it is the financial record, and the policy
+  is stated in the ADR, the README and every erasure report.
+  Supporting changes: `purge_tenant` on the prompt library, model
+  registry, survey service and agent runner, and a
+  tenant-attribution index on the response cache (its keys are
+  content hashes; the index is what makes them erasable).
+- **Survey durability (ADR 0018, gap G-4)** — survey records were
+  the one irreplaceable dataset with no durable copy: a restart
+  silently deleted the CSAT data the fine-tuning flywheel runs
+  on. They now get the ledger's sink treatment: `SURVEY_JSONL_PATH`
+  selects a `JsonlSurveySink`; the service mirrors every record
+  and reloads at boot, tenant-scoped. Sink failures are counted
+  (`sink_errors`), never raised into a submission — except in
+  erasure's sink rewrite, where they propagate into the report.
+  ADR 0018 records what deliberately did not get a sink (the KB
+  article registry, an index whose content lives in the vector
+  store) and why.
+
+### Tests
+
+- 324 → 346: 11 budget tests (pre-flight rejection, free cache
+  hit at an exhausted cap, warning/cap events, the 402 shape,
+  tenant-filtered stats), 5 erasure tests (two-tenant seed, the
+  survivor byte-identical, no retrievable residue, partial-failure
+  reporting, the fail-closed gate incl. tenant principals), 6
+  survey-durability tests (sink roundtrip, restart rebuild,
+  counted-never-raised failures, purge-rewrite). Eval gate
+  unchanged: 0.940 / 0.938 / 0.552 / 0.869.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added

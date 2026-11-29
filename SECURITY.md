@@ -107,7 +107,32 @@ are teaching implementations. Concretely:
   says so.
 - **Survey data is tenant-scoped and scrubbed.** Free-text answers
   pass the guardrail screen before storage; records are held per
-  tenant; the aggregate summary is behind the admin key.
+  tenant; the aggregate summary is behind the admin key. With
+  `SURVEY_JSONL_PATH` set, records are also mirrored to a JSONL
+  sink and reloaded at boot (ADR 0018); sink failures are counted,
+  never raised into a submission.
+- **Budget caps are a hard control when configured (ADR 0016).**
+  `AGENTGATE_TENANT_BUDGETS` (secrets seam) gives a tenant a USD
+  spend ceiling, enforced pre-flight from the ledger's own
+  accounting: at the cap, chat is refused (HTTP 402) before any
+  provider spend; an 80% crossing emits a warning event and
+  metric. Cache hits are never blocked (they cost $0). Unconfigured
+  tenants are uncapped, and with no budgets configured the control
+  is off — the same opt-in posture as tenant keys.
+- **Tenant erasure exists and is admin-only, fail closed
+  (ADR 0017).** `POST /admin/tenants/{tenant}/erase` sits behind
+  the promotion gate: no admin key configured, no erasure for
+  anyone; tenant keys never satisfy it (no self-service erasure).
+  It purges the tenant from every store and reports per-store
+  results (partial is reported, never hidden), and appends a
+  counts-only record (no tenant content, no model ids) to the
+  erasure audit log. **The ledger is retained and anonymized, not
+  deleted** — it is the financial record; entries keep their
+  amounts with the tenant attribution replaced by the shared
+  tombstone `erased`, and durable sink copies are append-only
+  warehouse records under the same policy. Tenant keys, routes
+  and budgets are operator configuration, not tenant data, and
+  are not erased.
 - **Observability surface (ADR 0012).** `GET /metrics` is open like
   `/health`: it exposes counts, latencies and cost aggregates —
   never payloads, prompts, or secrets — and is meant to be scraped
@@ -142,7 +167,10 @@ are teaching implementations. Concretely:
   limiter, response cache, canary configs and the LangGraph checkpointer are in-memory;
   a restart clears them, and replicas don't share them. (The
   fine-tuning registry is the exception: a JSON file, written
-  atomically — still single-host by design.)
+  atomically — still single-host by design. Survey records have
+  the ledger's escape hatch: `SURVEY_JSONL_PATH` makes them
+  durable across restarts, ADR 0018. Budget accounting follows
+  the ledger it is fed by — process-local, reset by a restart.)
 - **Guardrails are a floor, not a ceiling.** The input screen
   (`app/guardrails/screen.py`) is deterministic rules: it catches
   textbook injection patterns and redacts SSN / card shapes, and it is
@@ -164,7 +192,7 @@ are teaching implementations. Concretely:
 Scoped, rotatable per-tenant keys (ADR 0015 ships the keys; scopes
 and rotation are the production step), OAuth/OIDC for human
 operators, and tenant self-service writes behind those scopes;
-budget caps alongside the rate limits; prompt-change
+prompt-change
 approvals; Microsoft Presidio for PII plus a model-based injection
 classifier and output screening (ADR 0005); distributed (Redis)
 limiter/cache state and a durable (Postgres/Redis) agent checkpointer;

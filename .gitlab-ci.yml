@@ -1,0 +1,13 @@
+image: python:3.11
+
+stages:
+  - test
+
+test-and-eval:
+  stage: test
+  script:
+    - pip install -r requirements.txt
+    - python -m pytest -q
+    # The eval gate: exits non-zero if any quality metric drops below
+    # app/evals/thresholds.json, failing the pipeline.
+    - python -m app.evals.run

@@ -1,0 +1,12 @@
+{"id": "rag-refund-window", "type": "rag", "question": "How long do I have to get a refund after paying?", "relevant_docs": ["refund-policy"], "expected_keywords": ["30", "refund"]}
+{"id": "rag-refund-how", "type": "rag", "question": "How do I request a refund?", "relevant_docs": ["refund-policy"], "expected_keywords": ["billing@nimbusdesk.example", "refund"]}
+{"id": "rag-growth-price", "type": "rag", "question": "How much does the Growth plan cost per agent?", "relevant_docs": ["pricing-plans"], "expected_keywords": ["49", "Growth"]}
+{"id": "rag-nonprofit-discount", "type": "rag", "question": "Do nonprofits get a discount?", "relevant_docs": ["pricing-plans"], "expected_keywords": ["30 percent", "discount"]}
+{"id": "rag-sso-okta", "type": "rag", "question": "Does NimbusDesk support single sign-on with Okta?", "relevant_docs": ["security-sso"], "expected_keywords": ["Okta", "SAML"]}
+{"id": "rag-encryption", "type": "rag", "question": "What encryption is used for data at rest?", "relevant_docs": ["security-sso"], "expected_keywords": ["AES-256", "encryption"]}
+{"id": "rag-backup-retention", "type": "rag", "question": "How long are backups retained?", "relevant_docs": ["data-retention"], "expected_keywords": ["35 days", "backups"]}
+{"id": "rag-cancelled-data", "type": "rag", "question": "How long is data kept after a workspace is cancelled?", "relevant_docs": ["data-retention"], "expected_keywords": ["90 days"]}
+{"id": "rag-uptime-sla", "type": "rag", "question": "What uptime SLA does the Enterprise plan have?", "relevant_docs": ["support-sla"], "expected_keywords": ["99.9", "uptime"]}
+{"id": "rag-support-hours", "type": "rag", "question": "When is support available on the Starter plan?", "relevant_docs": ["support-sla"], "expected_keywords": ["24 hours", "5 days"]}
+{"id": "prompt-render-default", "type": "prompt", "tenant": "default", "name": "support-assistant", "variables": {"product": "NimbusDesk"}, "expected_keywords": ["NimbusDesk", "concise"]}
+{"id": "prompt-render-other-product", "type": "prompt", "tenant": "default", "name": "support-assistant", "variables": {"product": "AcmeHelp"}, "expected_keywords": ["AcmeHelp", "support assistant"]}

@@ -207,6 +207,23 @@ class ModelRegistry:
         self._save()
         return self.get(tenant, model_id)
 
+    def purge_tenant(self, tenant: str, *, actor: str) -> dict:
+        """Remove the tenant's entire registry section (tenant
+        erasure, ADR 0017): every model entry, its eval record and
+        its history go, and the file is saved without them. Returns
+        counts and the removed model ids — metadata for the
+        erasure report the operator sees; the durable erasure audit
+        record keeps counts only (see app/erasure.py). The actor is
+        required for symmetry with every other privileged registry
+        operation, even though the audit record it feeds lives
+        outside this file."""
+        if not actor or not actor.strip():
+            raise RegistryError("tenant purge requires an identified actor")
+        entries = self._data["tenants"].pop(tenant, {})
+        if entries:
+            self._save()
+        return {"models_removed": len(entries), "model_ids": sorted(entries)}
+
     def retire(self, tenant: str, model_id: str, *, actor: str) -> dict:
         entry = self._entry(tenant, model_id)
         if entry["status"] == "retired":

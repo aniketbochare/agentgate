@@ -99,6 +99,16 @@ class PromptLibrary:
             for rec in self._records.values()
         ]
 
+    def purge_tenant(self, tenant: str) -> int:
+        """Remove every prompt record belonging to `tenant` (tenant
+        erasure, ADR 0017) — all names, all versions, experiments
+        and history with them. Returns how many records were
+        removed. Other tenants' records are not touched."""
+        keys = [key for key in self._records if key[0] == tenant]
+        for key in keys:
+            del self._records[key]
+        return len(keys)
+
     # ---- activation / rollback / experiments ------------------------------
     def _activate(self, rec: PromptRecord, version_no: int) -> None:
         if version_no not in rec.versions:

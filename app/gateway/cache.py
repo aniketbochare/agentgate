@@ -59,6 +59,12 @@ class ResponseCache:
     ttl_seconds: float = DEFAULT_TTL_SECONDS
     time_fn: Callable[[], float] = time.monotonic
     _entries: dict[str, _Entry] = field(default_factory=dict)
+    # Tenant attribution index (ADR 0017): keys are content hashes —
+    # deliberately opaque — so without this side index a tenant's
+    # entries could not be found for erasure. `put` records which
+    # tenant an entry belongs to; the index is bookkeeping only and
+    # never influences lookups (the key already contains the tenant).
+    _key_tenants: dict[str, str] = field(default_factory=dict)
     hits: int = 0
     misses: int = 0
 
@@ -69,12 +75,13 @@ class ResponseCache:
             return None
         if self.time_fn() - entry.stored_at > self.ttl_seconds:
             del self._entries[key]
+            self._key_tenants.pop(key, None)
             self.misses += 1
             return None
         self.hits += 1
         return entry.completion
 
-    def put(self, key: str, completion: Completion) -> None:
+    def put(self, key: str, completion: Completion, tenant: str | None = None) -> None:
         # Store a copy so callers mutating the returned object can't poison it.
         self._entries[key] = _Entry(
             completion=Completion(
@@ -88,6 +95,22 @@ class ResponseCache:
             ),
             stored_at=self.time_fn(),
         )
+        if tenant is not None:
+            self._key_tenants[key] = tenant
+
+    def purge_tenant(self, tenant: str) -> int:
+        """Remove every entry attributed to `tenant` (tenant
+        erasure, ADR 0017); returns how many were removed. Entries
+        stored without attribution (none through the gateway —
+        it always passes the tenant) are untouched: an unattributed
+        entry cannot be proven to be the tenant's, and deleting
+        another tenant's cached answers on a guess would be its
+        own isolation bug."""
+        keys = [k for k, t in self._key_tenants.items() if t == tenant]
+        for key in keys:
+            self._entries.pop(key, None)
+            del self._key_tenants[key]
+        return len(keys)
 
     def snapshot(self) -> dict:
         return {

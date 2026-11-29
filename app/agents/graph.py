@@ -260,6 +260,43 @@ class GraphAgentRunner:
         )
         return self._to_response(result, thread_id)
 
+    # -- erasure (ADR 0017) ----------------------------------------------------
+    def threads_for_tenant(self, tenant: str) -> list[str]:
+        """Thread ids owned by `tenant`, from the run registry.
+        (Threads restored from a checkpointer after a restart whose
+        runs this process did not see are found by the ownership
+        check in `thread_tenant`; the registry is the enumerable
+        set this process knows — the erasure report states counts,
+        and a restart-erasure pass over the checkpoint store is
+        the documented production completion.)"""
+        return [tid for tid, owner in self._thread_tenants.items() if owner == tenant]
+
+    def purge_tenant(self, tenant: str) -> dict:
+        """Delete every thread the tenant owns (tenant erasure):
+        the checkpoint (via the saver's delete_thread when it
+        offers one) and the run-registry entry. Returns counts,
+        including how many checkpoints the saver could not delete
+        — reported, never hidden."""
+        deleted = 0
+        undeletable = 0
+        saver = getattr(self.graph, "checkpointer", None)
+        delete_thread = getattr(saver, "delete_thread", None)
+        for thread_id in self.threads_for_tenant(tenant):
+            if delete_thread is not None:
+                try:
+                    delete_thread(thread_id)
+                    deleted += 1
+                except Exception:
+                    undeletable += 1
+            else:
+                undeletable += 1
+            self._thread_tenants.pop(thread_id, None)
+        return {
+            "threads_removed": deleted + undeletable,
+            "checkpoints_deleted": deleted,
+            "checkpoints_undeletable": undeletable,
+        }
+
     # -- shaping ---------------------------------------------------------------
     def _to_response(self, result: dict, thread_id: str) -> dict:
         interrupts = result.get("__interrupt__") or []

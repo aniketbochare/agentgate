@@ -59,10 +59,24 @@ service.
 | Pub/Sub | First 10 GB/mo free | $0 (events are ~1 KB) | Nothing realistic |
 | Vector storage | Qdrant self-hosted in the default deploy (Pinecone serverless free tier / self-hosted Elastic are the env-selected alternatives — ADR 0004) | $0 | Switching the deploy to Vertex Vector Search — excluded from the automation on purpose; see the next row |
 | Secret Manager | $0.06 per active secret version/mo | ≈ $0.25/mo once 4 provider keys are added | Nothing realistic |
+| Secrets vault (OpenBao, self-hosted, optional) | Open source (MPL-2.0); one local container, no per-secret pricing | $0 — not part of the Cloud Run deploy (see the secrets note below §2) | The dev-mode shape is demo-only (in-memory, well-known root token); a production vault needs infra/openbao/config.hcl + a managed unseal story (ADR 0008) |
 | Vertex AI Gemini (via LiteLLM route) | Per-token, Gemini Flash list prices | ≤ $1.50/mo at the assumed volume | A runaway client looping calls — bounded by the gateway's per-tenant rate limiter and max-instances |
 | **Vertex AI Vector Search endpoint** | **≈ $0.30/hr while an index is deployed** | **$0 — not provisioned** | **Leaving one deployed: ≈ $7/day, ≈ $220/mo. This is the single line item that can eat the $100 ceiling unattended.** |
 | GitHub Actions | Free for public repos; CI run ≈ 4 min | $0 | Nothing realistic |
 | **Total** | | **$0 idle; < $5 in an active demo month** | |
+
+A note on the two secrets rows: they are alternatives, not layers.
+The deployed demo uses Secret Manager — containers in Terraform,
+values added by hand, read by Cloud Run at revision start. The
+self-hosted shape is OpenBao (ADR 0008): `OPENBAO_ADDR` flips the
+app's secrets provider from env to a KV v2 read at startup, under a
+read-only policy with the file audit device on, at $0 and with
+custody in-house. It is deliberately *not* the Cloud Run pattern —
+a scale-to-zero service cannot host its own always-on vault — so
+OpenBao serves local and VM-shaped deployments, and on Cloud Run
+the honest choices are Secret Manager or an externally hosted vault
+at a stable endpoint, which the same seam reaches via `OPENBAO_ADDR`
+alone.
 
 ### Budget alert
 

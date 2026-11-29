@@ -199,3 +199,12 @@ in the image or the repo.
   start without a token (ADR 0009). Both are built by the same
   registration code over these handlers; neither re-implements a
   tool.
+- **Optional tenant binding (ADR 0015).** Every tool takes the
+  tenant as an argument, and both trust models above authenticate
+  the *caller*, not a tenant. Set `AGENTGATE_MCP_TENANT` to bind a
+  server process to one tenant: the handlers then refuse tool
+  calls naming any other tenant before touching state. Unset
+  keeps the operator-trust default — one process, all tenants —
+  which is the right shape for a personal MCP server and the
+  wrong shape for a shared one; the binding is how a deployment
+  narrows it (e.g. one HTTP listener per tenant).

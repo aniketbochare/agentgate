@@ -39,6 +39,9 @@ Run it (from the repo root, in a venv with the optional extras):
 Env: `MCP_HTTP_HOST` (default 127.0.0.1), `MCP_HTTP_PORT` (default
 8765). Binding 0.0.0.0 is an explicit operator choice — do it only
 behind TLS (Cloud Run terminates it) or on a network you trust.
+`AGENTGATE_MCP_TENANT` optionally binds the listener to a single
+tenant (ADR 0015): the token authenticates the caller, the binding
+scopes the tools to that tenant's data only.
 """
 from __future__ import annotations
 
@@ -175,8 +178,13 @@ def build_http_app(state=None, *, token: str | None = None, env: dict | None = N
         token = require_mcp_token(env)
     server_module = _load_sibling("agentgate_mcp_server", "server.py")
     config = os.environ if env is None else env
+    handlers_module = _load_sibling("agentgate_mcp_handlers", "handlers.py")
     fastmcp = server_module.build_fastmcp(
         state=state,
+        # AGENTGATE_MCP_TENANT optionally binds this listener to one
+        # tenant (ADR 0015): the bearer token authenticates the
+        # caller, the binding scopes what the caller can reach.
+        bound_tenant=handlers_module.bound_tenant_from_env(config),
         host=config.get("MCP_HTTP_HOST") or DEFAULT_HOST,
         port=int(config.get("MCP_HTTP_PORT") or DEFAULT_PORT),
         streamable_http_path=MCP_PATH,

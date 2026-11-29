@@ -44,42 +44,46 @@ def _load_handlers():
 handlers = _load_handlers()
 
 
-def _register_tools(server, state):
+def _register_tools(server, state, bound_tenant=None):
     """Register the four AgentGate tools on a FastMCP instance.
 
     The one place tool wiring lives: the stdio server (below) and the
     streamable-HTTP server (`http_server.py`) both build through here,
     so the two transports can never drift apart — same tools, same
-    handlers, same service layer."""
+    handlers, same service layer.
+
+    `bound_tenant` (ADR 0015) is captured here and passed to every
+    handler call: when set, the server process serves that one
+    tenant and refuses tool calls naming any other."""
 
     @server.tool()
     def gateway_chat(tenant: str, message: str) -> dict:
         """Send one chat message for a tenant through the AgentGate
         gateway (guardrails, routing, fallback, cost ledger). Returns
         the reply plus provider, model and cost."""
-        return handlers.gateway_chat(tenant, message, state=state)
+        return handlers.gateway_chat(tenant, message, state=state, bound_tenant=bound_tenant)
 
     @server.tool()
     def rag_query(tenant: str, question: str) -> dict:
         """Ask a grounded question over the tenant's knowledge base.
         Returns the answer with the sources it was grounded in."""
-        return handlers.rag_query(tenant, question, state=state)
+        return handlers.rag_query(tenant, question, state=state, bound_tenant=bound_tenant)
 
     @server.tool()
     def kb_add_article(tenant: str, title: str, text: str) -> dict:
         """Add a knowledge-base article to the tenant's own store so
         rag_query can answer from it (chunked and embedded on add)."""
-        return handlers.kb_add_article(tenant, title, text, state=state)
+        return handlers.kb_add_article(tenant, title, text, state=state, bound_tenant=bound_tenant)
 
     @server.tool()
     def kb_list_articles(tenant: str) -> dict:
         """List the knowledge-base articles injected for a tenant."""
-        return handlers.kb_list_articles(tenant, state=state)
+        return handlers.kb_list_articles(tenant, state=state, bound_tenant=bound_tenant)
 
     return server
 
 
-def build_fastmcp(state=None, **settings):
+def build_fastmcp(state=None, bound_tenant=None, **settings):
     """Construct a FastMCP server with the four AgentGate tools.
 
     `state` is the platform state the tools will call (tests inject a
@@ -95,17 +99,20 @@ def build_fastmcp(state=None, **settings):
             "pip install -r requirements-optional.txt"
         ) from exc
 
-    return _register_tools(FastMCP("agentgate", **settings), state)
+    return _register_tools(FastMCP("agentgate", **settings), state, bound_tenant=bound_tenant)
 
 
-def build_server(state=None):
+def build_server(state=None, bound_tenant=None):
     """The stdio server, as before: a default-settings FastMCP with
     the four tools (kept as the entry point existing callers use)."""
-    return build_fastmcp(state=state)
+    return build_fastmcp(state=state, bound_tenant=bound_tenant)
 
 
 def main() -> None:
-    build_server().run()  # stdio transport (the default)
+    # AGENTGATE_MCP_TENANT optionally binds this process to one
+    # tenant (ADR 0015); unset, stdio keeps its process-spawn trust
+    # model for all tenants.
+    build_server(bound_tenant=handlers.bound_tenant_from_env()).run()  # stdio transport (the default)
 
 
 if __name__ == "__main__":

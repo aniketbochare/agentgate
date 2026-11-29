@@ -10,6 +10,17 @@ wiring around them, which is why this module imports nothing from the
 State is a lazily built singleton (the MCP host starts one server
 process per client), and every handler accepts `state=` so tests inject
 a fresh one.
+
+Tenant binding (ADR 0015): every tool takes the tenant as an argument,
+and the transports' credentials were historically global — one bearer
+token, every tenant reachable. A handler therefore also accepts
+`bound_tenant=`: when a binding is configured (`AGENTGATE_MCP_TENANT`,
+resolved by the transport entry points), a call naming any other
+tenant is refused with an error result, before any state is touched.
+Unbound (the default) keeps the documented trust model: stdio is
+gated by process spawn, HTTP by its bearer token — the operator is
+trusted for all tenants, and the binding is how a deployment narrows
+that trust to one.
 """
 from __future__ import annotations
 
@@ -40,10 +51,37 @@ def _resolve(state):
     return state if state is not None else get_state()
 
 
-def gateway_chat(tenant: str, message: str, state=None) -> dict:
+def bound_tenant_from_env(env: dict | None = None) -> str | None:
+    """The tenant this MCP server process is bound to, from
+    `AGENTGATE_MCP_TENANT` — or None for the unbound operator-trust
+    default. Read from the passed env (the transports resolve their
+    configuration the same way they resolve the bearer token)."""
+    import os
+
+    env = os.environ if env is None else env
+    value = (env.get("AGENTGATE_MCP_TENANT") or "").strip()
+    return value or None
+
+
+def _tenant_refusal(bound_tenant: str | None, tenant: str) -> dict | None:
+    """The refusal result when a bound server is called for another
+    tenant; None when the call may proceed. The refusal names the
+    *bound* tenant (the caller's own configuration), never anything
+    about the tenant that was asked for."""
+    if bound_tenant is not None and tenant != bound_tenant:
+        return {
+            "error": "tenant_not_authorized",
+            "detail": f"this MCP server is bound to tenant '{bound_tenant}'",
+        }
+    return None
+
+
+def gateway_chat(tenant: str, message: str, state=None, bound_tenant: str | None = None) -> dict:
     """One routed chat turn for a tenant: guardrail screen first (the
     same order as POST /gateway/chat), then the gateway. Returns the
     completion plus the provider/model/cost that served it."""
+    if (refusal := _tenant_refusal(bound_tenant, tenant)) is not None:
+        return refusal
     st = _resolve(state)
     screened = st.guardrails.screen([Message(role="user", content=message)])
     if screened.blocked:
@@ -64,17 +102,21 @@ def gateway_chat(tenant: str, message: str, state=None) -> dict:
     }
 
 
-def rag_query(tenant: str, question: str, state=None) -> dict:
+def rag_query(tenant: str, question: str, state=None, bound_tenant: str | None = None) -> dict:
     """Grounded answer from the tenant's knowledge base, with sources —
     the same service (and response shape) as POST /rag/query."""
+    if (refusal := _tenant_refusal(bound_tenant, tenant)) is not None:
+        return refusal
     st = _resolve(state)
     service = st.rag_chain if st.rag_chain is not None else st.rag
     return service.query(tenant, question)
 
 
-def kb_add_article(tenant: str, title: str, text: str, state=None) -> dict:
+def kb_add_article(tenant: str, title: str, text: str, state=None, bound_tenant: str | None = None) -> dict:
     """Ingest one article into the tenant's own vector store, through
     the same chunk + embed path as POST /rag/articles."""
+    if (refusal := _tenant_refusal(bound_tenant, tenant)) is not None:
+        return refusal
     st = _resolve(state)
     if not text.strip():
         return {"error": "empty_article_text"}
@@ -91,8 +133,10 @@ def kb_add_article(tenant: str, title: str, text: str, state=None) -> dict:
     return {**entry, "tenant": tenant}
 
 
-def kb_list_articles(tenant: str, state=None) -> dict:
+def kb_list_articles(tenant: str, state=None, bound_tenant: str | None = None) -> dict:
     """The tenant's injected articles: id, title, chunk count."""
+    if (refusal := _tenant_refusal(bound_tenant, tenant)) is not None:
+        return refusal
     st = _resolve(state)
     return {"tenant": tenant, "articles": list(st.kb_articles.get(tenant, []))}
 

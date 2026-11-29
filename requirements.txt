@@ -1,5 +1,20 @@
-fastapi>=0.110,<0.116
-uvicorn>=0.29
-pydantic>=2.6,<3
-httpx>=0.27
-pytest>=8.0
+# Core platform (Phase 1) — everything runs offline with just these.
+fastapi==0.115.14
+uvicorn==0.55.0
+pydantic==2.14.4
+httpx==0.29.0
+pytest==9.2.0
+
+# Phase 2 — real bot platform. All optional at runtime: providers, stores,
+# chains and tracing activate only when their env vars are set, and the
+# app falls back to the mock provider / in-memory store / hand-rolled
+# runtime when these are absent.
+langchain==1.5.2
+langchain-core==1.8.5
+langchain-anthropic==1.7.13
+langchain-google-genai==4.5.3
+langchain-openai==1.8.5
+langgraph==1.2.24
+qdrant-client==1.20.0
+langfuse==5.2.0
+litellm==1.111.1

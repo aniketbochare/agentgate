@@ -47,11 +47,47 @@ KNOWN_SECRET_KEYS = (
     "XAI_API_KEY",
     "GROQ_API_KEY",
     "OPENAI_API_KEY",
+    # Open-weight inference providers, carried by the LiteLLM
+    # transport (FIREWORKS_API_KEY et al. are the names LiteLLM itself
+    # reads, which is why they follow each provider's convention).
+    "FIREWORKS_API_KEY",
+    "NEBIUS_API_KEY",
+    "TOGETHER_API_KEY",
     "PINECONE_API_KEY",
     "ELASTIC_API_KEY",
     "QDRANT_API_KEY",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
+    # The remote MCP server's bearer token (ADR 0009): a secret like
+    # any other — the vault can hold it, and the HTTP server resolves
+    # it through this seam.
+    "AGENTGATE_MCP_TOKEN",
+    # The main API's admin key: gates state-mutating endpoints when
+    # set, and is *required* (fail closed) for fine-tuned model
+    # promotion. Resolved through this seam like every other secret,
+    # so the vault can hold it.
+    "AGENTGATE_API_KEY",
+    # Bearer token for a self-hosted fine-tuned model endpoint, when
+    # the serving deployment asks for one (FINETUNED_MODEL_BASE_URL is
+    # the endpoint; this is its credential — never a URL parameter).
+    "FINETUNED_API_KEY",
+    # Speech service (Chapter 3): ElevenLabs is the first TTS route;
+    # the SPEECH_*_API_KEY entries credential the OpenAI-compatible
+    # alternate endpoints (SPEECH_STT_BASE_URL / SPEECH_TTS_BASE_URL).
+    "ELEVENLABS_API_KEY",
+    # Observability (Chapter 4): the Slack alert webhook is a secret
+    # (it is a bearer URL); the Grafana admin password likewise. Both
+    # resolve through this seam like every other credential.
+    "SLACK_ALERT_WEBHOOK_URL",
+    # LangSmith (Chapter 5): the hosted observatory's API key. A
+    # credential like any other — env or vault, never committed.
+    "LANGSMITH_API_KEY",
+    # Braintrust (Chapter 5 amendment): the eval observatory's API
+    # key — same treatment as LangSmith's.
+    "BRAINTRUST_API_KEY",
+    "GRAFANA_ADMIN_PASSWORD",
+    "SPEECH_STT_API_KEY",
+    "SPEECH_TTS_API_KEY",
 )
 
 

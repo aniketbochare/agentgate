@@ -1,7 +1,8 @@
 from .breaker import BreakerRegistry, CircuitBreaker
 from .cache import ResponseCache, make_cache_key
+from .canary import CanaryConfig, CanaryDecision, CanaryManager, bucket_for
 from .limiter import TokenBucketLimiter, retry_after_header
-from .models import ESTIMATED_PRICES_PER_1M, Completion, LedgerEntry, Message
+from .models import ESTIMATED_PRICES_PER_1M, Completion, LedgerEntry, Message, register_price
 from .providers import (
     AnthropicProvider,
     BaseProvider,
@@ -10,11 +11,16 @@ from .providers import (
     MockProvider,
     OpenAIProvider,
     ProviderError,
+    SelfHostedProvider,
     XAIProvider,
     build_providers,
+    default_fireworks_model,
     default_gemini_model,
     default_groq_model,
+    default_nebius_model,
     default_ollama_model,
+    default_self_hosted_model,
+    default_together_model,
 )
 from .router import DEFAULT_ROUTES, Gateway, Route
 from .sinks import BigQueryLedgerSink, JsonlLedgerSink, LedgerSink, build_ledger_sink
@@ -24,6 +30,9 @@ __all__ = [
     "BaseProvider",
     "BigQueryLedgerSink",
     "BreakerRegistry",
+    "CanaryConfig",
+    "CanaryDecision",
+    "CanaryManager",
     "CircuitBreaker",
     "Completion",
     "DEFAULT_ROUTES",
@@ -40,13 +49,20 @@ __all__ = [
     "ProviderError",
     "ResponseCache",
     "Route",
+    "SelfHostedProvider",
     "TokenBucketLimiter",
     "XAIProvider",
+    "bucket_for",
     "build_ledger_sink",
     "build_providers",
+    "default_fireworks_model",
     "default_gemini_model",
     "default_groq_model",
+    "default_nebius_model",
     "default_ollama_model",
+    "default_self_hosted_model",
+    "default_together_model",
     "make_cache_key",
+    "register_price",
     "retry_after_header",
 ]

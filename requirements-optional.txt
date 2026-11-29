@@ -34,3 +34,42 @@ elasticsearch>=8.0
 # in-process test transport and FastMCP surface the repo tests against
 # are 1.x APIs.
 mcp>=1.2,<2
+
+# Fine-tuning job (python -m app.finetuning.train). GPU strongly
+# recommended — the job refuses to start a CPU run. Install on the
+# training machine (e.g. a Colab runtime or a rented GPU box), NOT on
+# the serving host: nothing in the request path imports any of this.
+# torch arrives as a dependency of the training stack; on a CUDA
+# machine prefer the wheel matching your CUDA version.
+transformers>=4.44
+peft>=0.13
+trl>=0.12
+accelerate>=0.34
+bitsandbytes>=0.43
+datasets>=2.20
+
+# OpenTelemetry tracing (app/otel.py): the SDK + OTLP exporter +
+# FastAPI instrumentation. Env-gated by OTEL_EXPORTER_OTLP_ENDPOINT;
+# without the endpoint or the packages, the app runs untraced and
+# says so once. Metrics need no package (app/metrics.py renders the
+# Prometheus exposition itself).
+opentelemetry-api>=1.27
+opentelemetry-sdk>=1.27
+opentelemetry-exporter-otlp>=1.27
+opentelemetry-instrumentation-fastapi>=0.48b0
+
+# LangChain ecosystem depth (Chapter 5, ADR 0013):
+# - langsmith: the hosted observatory client — eval dataset export
+#   (python -m app.evals.langsmith_export) and per-tenant tracers.
+#   Declared explicitly although LangChain brings it transitively:
+#   the platform depends on it directly, so it is pinned directly.
+# - langchain-text-splitters: RecursiveCharacterTextSplitter for KB
+#   ingestion; app/rag/store.py falls back to its built-in splitter
+#   without it (the core install carries no LangChain at all).
+# - langgraph-checkpoint-sqlite: the SQLite checkpointer
+#   (LANGGRAPH_CHECKPOINTER=sqlite); memory remains the default.
+# - langgraph-cli: `langgraph dev` / Studio over langgraph.json.
+langsmith>=0.2
+langchain-text-splitters>=0.3
+langgraph-checkpoint-sqlite>=2.0
+langgraph-cli>=0.1

@@ -90,6 +90,59 @@ def default_ollama_model() -> str:
     return os.environ.get("AGENTGATE_OLLAMA_MODEL", "llama3.1")
 
 
+def default_fireworks_model() -> str:
+    """The Fireworks AI model (post-prefix) routes use by default.
+
+    `accounts/fireworks/models/llama-v3p3-70b-instruct` — Llama 3.3 70B
+    on Fireworks' serverless inference. Fireworks model ids are full
+    resource paths, which is why this default carries slashes the other
+    providers' don't. The same open-weight model class is the default
+    on all three inference providers (Fireworks / Nebius / Together)
+    deliberately: it makes the "open-market" tenant a like-for-like
+    price/latency comparison, not a model comparison. Override with
+    AGENTGATE_FIREWORKS_MODEL.
+    """
+    return os.environ.get(
+        "AGENTGATE_FIREWORKS_MODEL", "accounts/fireworks/models/llama-v3p3-70b-instruct"
+    )
+
+
+def default_nebius_model() -> str:
+    """The Nebius Token Factory model (post-prefix) routes use by default.
+
+    `meta-llama/Llama-3.3-70B-Instruct` — the cheapest paid open-weight
+    rung in the price table, which is why Nebius also joins the `acme`
+    cost ladder directly above the free Groq rung. Override with
+    AGENTGATE_NEBIUS_MODEL.
+    """
+    return os.environ.get("AGENTGATE_NEBIUS_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
+
+
+def default_together_model() -> str:
+    """The Together AI model (post-prefix) routes use by default.
+
+    `meta-llama/Meta-Llama-3.3-70B-Instruct-Turbo` — Together's Turbo
+    serving of the same Llama 3.3 70B. Override with
+    AGENTGATE_TOGETHER_MODEL.
+    """
+    return os.environ.get(
+        "AGENTGATE_TOGETHER_MODEL", "meta-llama/Meta-Llama-3.3-70B-Instruct-Turbo"
+    )
+
+
+def default_self_hosted_model() -> str:
+    """The model the self-hosted vLLM route serves by default.
+
+    `Qwen/Qwen2.5-3B-Instruct` — deliberately the fine-tuning
+    pipeline's base model (ADR 0010/0014): the self-hosted route
+    serves the base weights, the `finetuned` route serves promoted
+    adapters on top of them, and the eval gate compares the two —
+    one set of weights, three roles. Override with
+    AGENTGATE_SELF_HOSTED_MODEL.
+    """
+    return os.environ.get("AGENTGATE_SELF_HOSTED_MODEL", "Qwen/Qwen2.5-3B-Instruct")
+
+
 class MockProvider(BaseProvider):
     """Deterministic offline provider.
 
@@ -460,6 +513,38 @@ class XAIProvider(OpenAIProvider):
     KEY_ENV = "XAI_API_KEY"
 
 
+class SelfHostedProvider(OpenAIProvider):
+    """Our own model, on our own GPU: a vLLM OpenAI-compatible server
+    (ADR 0014).
+
+    vLLM's server deliberately speaks the OpenAI chat-completions
+    shape — including SSE streaming — so, like the fine-tuning
+    serving seam's provider, this is the OpenAI implementation with
+    the URL and ledger name pointed at our endpoint. The differences
+    from a metered provider are operational, not structural, and they
+    are the point of the route: no per-token invoice (the ledger
+    carries a modelled GPU-amortised estimate instead — see
+    app/gateway/models.py), no provider outage mode, and the model
+    is the fine-tuning pipeline's base weights.
+
+    Activated by `VLLM_BASE_URL` alone — no key is required, because
+    a vLLM server on a private network commonly runs without one.
+    When the server *is* started with `--api-key`, `VLLM_API_KEY`
+    (secrets seam) supplies it. With no key configured the literal
+    placeholder "EMPTY" is sent as the bearer: the OpenAI wire shape
+    requires a non-empty value, vLLM ignores the header unless it was
+    started with a key, and "EMPTY" is the placeholder vLLM's own
+    docs use for exactly this situation.
+    """
+
+    name = "selfhosted"
+
+    def __init__(self, base_url: str | None = None, api_key: str | None = None):
+        base = (base_url or os.environ.get("VLLM_BASE_URL", "")).rstrip("/")
+        self.URL = base + "/chat/completions"
+        self.api_key = api_key or os.environ.get("VLLM_API_KEY", "") or "EMPTY"
+
+
 def _load_litellm():
     """Import litellm lazily (it is a heavy import, and the offline path
     must never pay for it). Tests substitute sys.modules['litellm']."""
@@ -600,6 +685,11 @@ def build_providers() -> dict[str, BaseProvider]:
         providers["xai"] = XAIProvider()
     if os.environ.get("OPENAI_API_KEY"):
         providers["openai"] = OpenAIProvider()
+    # Self-hosted vLLM (ADR 0014): the base-URL var alone is the
+    # signal — the endpoint is ours, on a private network, and
+    # commonly keyless, so there is no key requirement to gate on.
+    if os.environ.get("VLLM_BASE_URL"):
+        providers["selfhosted"] = SelfHostedProvider()
     # LiteLLM transport joins when the package is installed and at least
     # one upstream key exists for it to carry. Importability is probed
     # with find_spec so the heavy litellm import stays lazy.
@@ -622,6 +712,12 @@ def build_providers() -> dict[str, BaseProvider]:
             "ANTHROPIC_API_KEY",
             "XAI_API_KEY",
             "OPENAI_API_KEY",
+            # Open-weight inference providers (LiteLLM reads these key
+            # names itself): each one alone is enough to activate the
+            # transport, exactly like the keys above.
+            "FIREWORKS_API_KEY",
+            "NEBIUS_API_KEY",
+            "TOGETHER_API_KEY",
             # Phase 3 transports need no API key: Vertex authenticates
             # via ADC (a project id is the signal it is configured), and
             # Ollama is a local server (its host var is the signal).

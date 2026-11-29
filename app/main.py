@@ -19,6 +19,11 @@ def create_app() -> FastAPI:
     app.state.agentgate = build_state()
     app.include_router(router)
 
+    # OpenTelemetry (Chapter 4): env-gated, fails soft — see app.otel.
+    from .otel import init_otel
+
+    init_otel(app)
+
     if WEB_DIR.is_dir():
         # The demo console: a static single-page app (no build step). It
         # is also deployable as-is to Vercel — see web/vercel.json — with

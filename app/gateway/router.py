@@ -21,11 +21,19 @@ Rate limiting is also owned here (a token bucket per tenant) but enforced
 by the API layer before it calls in, since rejection is an HTTP concern
 (429 + Retry-After), not a routing one.
 
+Canary rollouts (ADR 0014) sit in front of the chain as well: when a
+tenant has a canary config (app.gateway.canary), a deterministic
+bucket of its conversations is prepended the canary hop — a promoted
+fine-tuned model earning its traffic — and every attempt is labelled
+with the arm that actually served it, so the rollout is measurable
+against the incumbent it is replacing.
+
 Every call — hit, success, failure, stream — emits one structured log
 line via app.observability with the request's trace_id.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from dataclasses import dataclass, field
@@ -35,15 +43,20 @@ from ..events import EVENT_CONVERSATION_COMPLETED, build_event_publisher
 from ..observability import log_gateway_call, new_trace_id, trace_span
 from .breaker import BreakerRegistry
 from .cache import ResponseCache
+from .canary import CanaryDecision, CanaryManager
 from .limiter import TokenBucketLimiter
-from .models import Completion, LedgerEntry, Message, estimate_tokens
+from .models import SELF_HOSTED_PRICE_PER_1M, Completion, LedgerEntry, Message, estimate_tokens, register_price
 from .providers import (
     BaseProvider,
     ProviderError,
     build_providers,
+    default_fireworks_model,
     default_gemini_model,
     default_groq_model,
+    default_nebius_model,
     default_ollama_model,
+    default_self_hosted_model,
+    default_together_model,
 )
 from .sinks import build_ledger_sink
 
@@ -77,9 +90,16 @@ class Gateway:
         time_fn: Callable[[], float] = time.monotonic,
         ledger_sink=None,
         event_publisher=None,
+        metrics=None,
+        canary: CanaryManager | None = None,
     ):
         self.providers = providers or build_providers()
         self.routes = routes or dict(DEFAULT_ROUTES)
+        # Canary rollouts (ADR 0014): an empty manager by default, so
+        # decide() returns None for every tenant and routing behaves
+        # exactly as it did before canaries existed. The serving seam
+        # and the API write configs into this manager.
+        self.canary = canary if canary is not None else CanaryManager()
         self._install_live_routes()
         self.ledger: list[LedgerEntry] = []
         # Phase 3 seams, both env-selected and both inert by default:
@@ -90,6 +110,12 @@ class Gateway:
         self.ledger_sink = ledger_sink if ledger_sink is not None else build_ledger_sink()
         self.ledger_sink_errors = 0
         self.events = event_publisher if event_publisher is not None else build_event_publisher()
+        # Metrics (Chapter 4): every ledger entry is also a metric
+        # sample — see app.metrics. Defaults to the process-wide
+        # registry; tests inject their own.
+        from ..metrics import REGISTRY as _METRICS_REGISTRY
+
+        self.metrics = metrics if metrics is not None else _METRICS_REGISTRY
         self.breakers = BreakerRegistry(
             failure_threshold=breaker_threshold,
             cooldown_seconds=breaker_cooldown_seconds,
@@ -141,12 +167,38 @@ class Gateway:
             # each hop. The mock tail keeps the platform's safety net.
             gemini_str = f"gemini/{default_gemini_model()}"
             groq_hop = ("litellm", f"groq/{default_groq_model()}")
+            nebius_hop = ("litellm", f"nebius/{default_nebius_model()}")
+            together_hop = ("litellm", f"together_ai/{default_together_model()}")
+            fireworks_hop = ("litellm", f"fireworks_ai/{default_fireworks_model()}")
+            # The open-inference market: the same Llama 3.3 70B-class
+            # model on three competing inference clouds, ordered by the
+            # price table (Nebius -> Together -> Fireworks). Whichever
+            # subset has keys becomes the "open-market" tenant — a
+            # like-for-like comparison where the ledger shows which
+            # provider served, at what price and latency, and fallback
+            # walks the market when one provider fails.
+            open_market: list[tuple[str, str]] = []
+            if os.environ.get("NEBIUS_API_KEY"):
+                open_market.append(nebius_hop)
+            if os.environ.get("TOGETHER_API_KEY"):
+                open_market.append(together_hop)
+            if os.environ.get("FIREWORKS_API_KEY"):
+                open_market.append(fireworks_hop)
+            if open_market:
+                self.routes.setdefault(
+                    "open-market",
+                    Route(primary=open_market[0], fallback=[*open_market[1:], ("mock", "mock-1")]),
+                )
             if os.environ.get("GROQ_API_KEY"):
                 # The cost ladder, cheapest first: free open-weight
-                # (Groq, free tier) -> credit-backed (Gemini) -> premium
-                # pay-as-you-go (Claude, then Grok) -> offline mock.
-                ladder = [
-                    groq_hop,
+                # (Groq, free tier) -> cheapest paid open-weight
+                # (Nebius, when keyed) -> credit-backed (Gemini) ->
+                # premium pay-as-you-go (Claude, then Grok) -> offline
+                # mock.
+                ladder = [groq_hop]
+                if os.environ.get("NEBIUS_API_KEY"):
+                    ladder.append(nebius_hop)
+                ladder += [
                     ("litellm", gemini_str),
                     ("litellm", "anthropic/claude-haiku-4-5"),
                     ("litellm", "xai/grok-4"),
@@ -210,6 +262,20 @@ class Gateway:
                         fallback=[("mock", "mock-1")],
                     ),
                 )
+        if "selfhosted" in self.providers:
+            # Our own weights on our own GPU (ADR 0014): the vLLM
+            # server's base model as a first-class route — not through
+            # the LiteLLM transport, because vLLM's endpoint is a
+            # dedicated provider with its own operational shape (a
+            # base URL, an optional key, a modelled price). The
+            # estimate is registered for whatever model id config
+            # names, since that id is a runtime fact.
+            model = default_self_hosted_model()
+            register_price("selfhosted", model, *SELF_HOSTED_PRICE_PER_1M)
+            self.routes.setdefault(
+                "self-hosted",
+                Route(primary=("selfhosted", model), fallback=[("mock", "mock-1")]),
+            )
 
     def set_route(self, tenant: str, route: Route) -> None:
         self.routes[tenant] = route
@@ -227,6 +293,55 @@ class Gateway:
                 self.ledger_sink.append(entry)
             except Exception:
                 self.ledger_sink_errors += 1
+        try:
+            from ..metrics import record_gateway_entry
+
+            record_gateway_entry(self.metrics, entry)
+        except Exception:
+            pass  # metrics are observability, never the request path
+
+    # ------------------------------------------------------------------
+    # Canary rollouts (ADR 0014)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _bucket_key_for(tenant: str, messages: list[Message], bucket_key: str | None) -> str:
+        """The conversation's bucket key: the caller's, when supplied
+        (the chat API's `bucket_key`, a conversation/thread id), else
+        a hash of the conversation itself. Deterministic either way —
+        the same conversation always lands in the same arm."""
+        if bucket_key:
+            return bucket_key
+        joined = "\n".join(f"{m.role}:{m.content}" for m in messages)
+        return hashlib.sha256(f"{tenant}\n{joined}".encode()).hexdigest()
+
+    def _canary_decision(
+        self, tenant: str, messages: list[Message], bucket_key: str | None
+    ) -> CanaryDecision | None:
+        if not self.canary.configs:
+            return None
+        return self.canary.decide(tenant, self._bucket_key_for(tenant, messages, bucket_key))
+
+    def _record_canary(
+        self, decision: CanaryDecision, tenant: str, hop: tuple[str, str], *, ok: bool
+    ) -> None:
+        """Label one attempt with the arm that actually served it: a
+        canary hop that succeeded is a canary serve; anything else —
+        including the fallback that rescued a failed canary hop — is
+        an incumbent serve. That labelling is what makes the canary
+        error-rate alert an honest comparison."""
+        arm = "canary" if hop == decision.hop else "incumbent"
+        try:
+            self.metrics.inc(
+                "agentgate_canary_requests_total",
+                {
+                    "tenant": tenant,
+                    "model": decision.model_id,
+                    "arm": arm,
+                    "outcome": "ok" if ok else "error",
+                },
+            )
+        except Exception:
+            pass  # metrics are observability, never the request path
 
     def _emit_completed(self, tenant: str, completion: Completion, trace_id: str) -> None:
         """Emit conversation.completed for a finished turn. Fire-and-
@@ -261,16 +376,26 @@ class Gateway:
         cache_key: str | None = None,
         use_cache: bool = True,
         trace_id: str | None = None,
+        bucket_key: str | None = None,
     ) -> Completion:
         trace_id = trace_id or new_trace_id()
-        if cache_key is not None and use_cache:
+        decision = self._canary_decision(tenant, messages, bucket_key)
+        # A canary-bucketed conversation must actually reach the
+        # canary model. The response cache is keyed to the route's
+        # primary (the incumbent), so a cache read would hand the
+        # canary arm an incumbent answer, and a cache write would
+        # store a canary answer under the incumbent's key — both
+        # poison the comparison the rollout exists to make. Canary
+        # traffic therefore bypasses the cache in both directions.
+        canary_arm = decision is not None and decision.arm == "canary"
+        if cache_key is not None and use_cache and not canary_arm:
             hit = self._cache_lookup(cache_key, tenant, trace_id)
             if hit is not None:
                 self._emit_completed(tenant, hit, trace_id)
                 return hit
         with trace_span("gateway.chat", tenant=tenant, trace_id=trace_id):
-            completion = self._route_and_call(tenant, messages, trace_id)
-        if cache_key is not None:
+            completion = self._route_and_call(tenant, messages, trace_id, decision=decision)
+        if cache_key is not None and not canary_arm:
             # Only successes reach this line — errors raise out of
             # _route_and_call — so the cache can never store a failure.
             self.cache.put(cache_key, completion)
@@ -313,11 +438,27 @@ class Gateway:
         )
         return completion
 
-    def _route_and_call(self, tenant: str, messages: list[Message], trace_id: str) -> Completion:
+    def _route_and_call(
+        self,
+        tenant: str,
+        messages: list[Message],
+        trace_id: str,
+        decision: CanaryDecision | None = None,
+    ) -> Completion:
         route = self.route_for(tenant)
         chain = [route.primary, *route.fallback]
+        if (
+            decision is not None
+            and decision.arm == "canary"
+            and decision.hop[0] in self.providers
+            and decision.hop not in chain
+        ):
+            # The canary hop goes first; the tenant's whole incumbent
+            # chain stays behind it as fallback, so a canary outage
+            # degrades to the incumbent instead of to silence.
+            chain = [decision.hop, *chain]
         last_error: ProviderError | None = None
-        for provider_name, model in chain:
+        for hop_index, (provider_name, model) in enumerate(chain):
             provider = self.providers.get(provider_name)
             if provider is None:
                 continue
@@ -336,6 +477,8 @@ class Gateway:
                     self._record(
                         LedgerEntry(tenant, provider_name, model, 0, 0, 0.0, 0.0, ok=False, error=str(exc))
                     )
+                    if decision is not None:
+                        self._record_canary(decision, tenant, (provider_name, model), ok=False)
                     log_gateway_call(
                         trace_id=trace_id,
                         tenant=tenant,
@@ -363,6 +506,13 @@ class Gateway:
                         ok=True,
                     )
                 )
+                if decision is not None:
+                    self._record_canary(decision, tenant, (provider_name, model), ok=True)
+                if hop_index > 0:
+                    self.metrics.inc(
+                        "agentgate_gateway_fallbacks_total",
+                        {"tenant": tenant, "provider": provider_name, "model": model},
+                    )
                 log_gateway_call(
                     trace_id=trace_id,
                     tenant=tenant,
@@ -387,6 +537,7 @@ class Gateway:
         messages: list[Message],
         *,
         trace_id: str | None = None,
+        bucket_key: str | None = None,
     ) -> Iterator[dict]:
         """Yield {"type": "token", "text": ...} events, then one terminal
         {"type": "done", ...usage...} or {"type": "error", ...} event.
@@ -396,10 +547,25 @@ class Gateway:
         the stream with an error event instead of silently switching
         providers. That constraint is the honest physics of streaming and
         worth saying out loud in an interview.
+
+        Usage accounting: the ledger entry is written once, at stream
+        completion, from the Completion the provider returns as its
+        generator's return value — for native streamers that carries
+        the provider's own usage (OpenAI's final usage chunk,
+        Anthropic's message_delta), for chunked completions the
+        finished call's usage. A stream is never cached.
         """
         trace_id = trace_id or new_trace_id()
+        decision = self._canary_decision(tenant, messages, bucket_key)
         route = self.route_for(tenant)
         chain = [route.primary, *route.fallback]
+        if (
+            decision is not None
+            and decision.arm == "canary"
+            and decision.hop[0] in self.providers
+            and decision.hop not in chain
+        ):
+            chain = [decision.hop, *chain]
         last_error: ProviderError | None = None
         for provider_name, model in chain:
             provider = self.providers.get(provider_name)
@@ -426,6 +592,8 @@ class Gateway:
                 self._record(
                     LedgerEntry(tenant, provider_name, model, 0, 0, 0.0, 0.0, ok=False, error=str(exc))
                 )
+                if decision is not None:
+                    self._record_canary(decision, tenant, (provider_name, model), ok=False)
                 log_gateway_call(
                     trace_id=trace_id,
                     tenant=tenant,
@@ -474,6 +642,8 @@ class Gateway:
                     ok=True,
                 )
             )
+            if decision is not None:
+                self._record_canary(decision, tenant, (provider_name, model), ok=True)
             log_gateway_call(
                 trace_id=trace_id,
                 tenant=tenant,
@@ -552,4 +722,5 @@ class Gateway:
             "circuit_breakers": self.breakers.snapshots(),
             "rate_limiter": self.limiter.snapshot(),
             "cache": self.cache.snapshot(),
+            "canary": self.canary.all(),
         }

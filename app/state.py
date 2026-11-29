@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 
 from .gateway import Gateway
 from .guardrails import GuardrailScreen
+from .metrics import REGISTRY
+from .observability import log_event
 from .prompts import PromptLibrary
 from .secrets import apply_secrets_overlay
 from .rag import RagService, VectorStore
@@ -117,6 +119,11 @@ class State:
     agent_graph: object | None = None  # agents.graph.GraphAgentRunner when LangGraph is available
     store_factory: object = None  # callable: tenant -> that tenant's vector store
     kb_articles: dict = field(default_factory=dict)  # tenant -> [{id, title, chunks}]
+    finetuning_registry: object = None  # finetuning.ModelRegistry (ADR 0010)
+    finetuned_routes: list = field(default_factory=list)  # [{tenant, model_id}] served at startup
+    canary: object = None  # gateway.CanaryManager (ADR 0014) — the gateway's own manager, shared
+    speech: object = None  # speech.SpeechService (Chapter 3)
+    surveys: object = None  # surveys.SurveyService (Chapter 3)
 
 
 def build_state() -> State:
@@ -126,6 +133,26 @@ def build_state() -> State:
     # this is a no-op, and an unreachable vault degrades to env values
     # with a structured warning — it never fails startup.
     apply_secrets_overlay()
+    # LangSmith (Chapter 5): after the overlay, so a vault-held key
+    # activates tracing exactly like an env-held one. No key -> the
+    # call is a no-op and LangChain runs untraced, as before.
+    from .observability import configure_langsmith
+
+    configure_langsmith()
+    if not os.environ.get("AGENTGATE_API_KEY"):
+        # Said out loud, once, at startup — never silently: without an
+        # API key the mutating endpoints run in open demo mode. Model
+        # promotion is NOT part of that bargain; it fails closed in
+        # app.api.require_promotion_key regardless.
+        log_event(
+            "api_auth_not_configured",
+            level="warning",
+            detail=(
+                "AGENTGATE_API_KEY is unset: state-mutating endpoints run in open demo mode; "
+                "fine-tuned model promotion stays disabled (fail closed). "
+                "Set the key before exposing this API beyond a trusted network."
+            ),
+        )
     gateway = Gateway()
     guardrails = GuardrailScreen()
     prompts = PromptLibrary()
@@ -157,7 +184,7 @@ def build_state() -> State:
     )
     store_factory = make_store_factory()
     store = store_factory("default")
-    rag = RagService(store, gateway, store_factory=store_factory)
+    rag = RagService(store, gateway, store_factory=store_factory, metrics=REGISTRY)
 
     rag_chain = None
     try:
@@ -175,6 +202,58 @@ def build_state() -> State:
     except ImportError:
         agent_graph = None
 
+    # Fine-tuning pipeline (ADR 0010): the registry is state the API
+    # reads and the promotion endpoint writes; promoted models become
+    # gateway routes here, at construction — a restart is what takes a
+    # newly promoted model live, which is the deliberate operational
+    # shape (promotion is recorded instantly, serving changes on the
+    # next deploy/restart, like every other route change).
+    from .finetuning import ModelRegistry, default_registry_path
+    from .finetuning.serving import install_promoted_routes
+
+    finetuning_registry = ModelRegistry(default_registry_path())
+    # Canary wiring (ADR 0014): promoted models are installed against
+    # the gateway's canary manager, so a promotion takes traffic at
+    # FINETUNED_CANARY_PERCENT (default 100) and the API's canary
+    # endpoint can ramp/roll back live, with no restart. (Promotion
+    # itself is still recorded instantly in the registry; a *newly*
+    # promoted model starts serving on the next restart, like every
+    # other route change.)
+    finetuned_routes = install_promoted_routes(
+        gateway, registry=finetuning_registry, canary=gateway.canary
+    )
+
+    # Speech + surveys (Chapter 3): voice becomes a platform channel
+    # (providers env-selected through the same secrets-merged env;
+    # every call lands in the gateway's ledger), and resolved
+    # conversations get the survey loop whose records feed the
+    # fine-tuning dataset builder. Sentiment scoring defaults to the
+    # gateway route; SURVEY_SENTIMENT=lexicon selects the
+    # deterministic offline stand-in.
+    from .speech import build_speech_service
+    from .surveys import LexiconSentimentScorer, SurveyService
+
+    speech = build_speech_service(dict(os.environ), ledger_record=gateway._record, screen=guardrails)
+    survey_scorer = (
+        LexiconSentimentScorer() if os.environ.get("SURVEY_SENTIMENT") == "lexicon" else None
+    )
+    surveys = SurveyService(gateway=gateway, screen=guardrails, publisher=gateway.events, scorer=survey_scorer)
+
+    # Eval gauges (Chapter 4): if the eval harness has run, its last
+    # aggregates seed the agentgate_eval_score gauges so /metrics —
+    # and the faithfulness alert — have a value from first boot.
+    try:
+        import json as _json
+        from pathlib import Path as _Path
+
+        from .metrics import record_eval_scores
+
+        _scores_file = _Path(__file__).resolve().parent / "evals" / "last_scores.json"
+        if _scores_file.is_file():
+            record_eval_scores(REGISTRY, _json.loads(_scores_file.read_text()))
+    except Exception:
+        pass
+
     return State(
         gateway=gateway,
         prompts=prompts,
@@ -184,4 +263,9 @@ def build_state() -> State:
         rag_chain=rag_chain,
         agent_graph=agent_graph,
         store_factory=store_factory,
+        finetuning_registry=finetuning_registry,
+        finetuned_routes=finetuned_routes,
+        canary=gateway.canary,
+        speech=speech,
+        surveys=surveys,
     )

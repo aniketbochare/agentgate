@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to AgentGate are documented here. The format is based
+on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-11-29
+
+First release: a multi-tenant GenAI bot platform that runs end-to-end
+offline on a deterministic mock provider, and lights up real providers,
+stores and tracing from env vars alone.
+
+### Added — platform core
+
+- **LLM gateway** with per-tenant route tables and fallback chains, and
+  the full policy pipeline in front of every call: guardrail hand-off,
+  rate limiting, response cache, circuit breakers, and a cost ledger
+  recording provider, model, tokens and estimated price per tenant.
+- **Mock provider** with extractive, retrieval-grounded answers, so the
+  offline demo and the eval gate are meaningful without any API keys.
+- **Prompt Library**: versioned templates with experiments and rollback,
+  resolved by the gateway, the RAG chain and the agents.
+- **Rule-based guardrails**: named block rules for prompt injection,
+  system-prompt extraction, role override and oversized input; PII
+  redaction (SSN, Luhn-validated card numbers) with rule ids in every
+  response.
+- **RAG** over an in-memory vector store: chunking, deterministic hashing
+  embedder, grounded answers with service-appended citations, seeded from
+  the fictional NimbusDesk policy docs in `data/sample_docs/`.
+- **Hand-rolled agent runtime** with tools and a human-handoff path —
+  kept as the reference implementation (see ADR 0003).
+- **Eval harness as a CI gate**: golden set, faithfulness/relevance/
+  context-precision scoring and an LLM-judge interface, thresholds in
+  `app/evals/thresholds.json`; a red gate fails the build.
+- **Web console** (no build step): streaming chat, RAG mode with sources,
+  agent mode, per-reply provider/model/cost display.
+- Scripted end-to-end demo (`demo.sh`), Dockerfile and docker-compose,
+  GitHub Actions and GitLab CI running tests + eval gate.
+
+### Added — resilience pack
+
+- **Circuit breakers** per provider/model with open/half-open/close
+  states, surfaced in `/gateway/stats`.
+- **Per-tenant token-bucket rate limiting** (HTTP 429 with
+  `Retry-After`).
+- **Tenant-scoped response cache** with TTL; cache hits cost $0 in the
+  ledger.
+- **Streaming** chat endpoint (SSE) whose reassembled output matches the
+  non-streamed path.
+- **Trace ids and JSON-lines structured logging** across gateway, RAG
+  and agent calls.
+
+### Added — Phase 2: real bot platform
+
+- **Native providers** for Anthropic (Claude Haiku 4.5), Google Gemini
+  (3.8 Flash) and xAI (Grok 4), behind the same gateway contract.
+- **LiteLLM transport** (`LiteLLMProvider`): any LiteLLM model string in
+  any tenant route — transport only, never the router (ADR 0002).
+- **Groq** via LiteLLM: free-tier open-weight models (gpt-oss family) as
+  the first rung of the **cost ladder** — free open-weight → credit-backed
+  Gemini → premium Claude/Grok → mock (ADR 0006).
+- **Qdrant vector store** with per-tenant collections, alongside the
+  in-memory store; Gemini embeddings when keyed (ADR 0004).
+- **LangChain RAG chain** built on `GatewayChatModel`, a chat model that
+  routes through the AgentGate gateway — framework traffic keeps routing,
+  fallback and cost accounting.
+- **LangGraph agent** (`StateGraph`) with a genuine `interrupt()` human
+  handoff: pause, checkpoint under a `thread_id`, resume via
+  `POST /agents/resume`.
+- **Console**: voice in (Web Speech API) and voice out (speechSynthesis,
+  or ElevenLabs with a browser-side key), a pipeline visualiser, and a
+  **knowledge-base panel** — inject articles per tenant and get grounded,
+  cited answers from them live.
+- **Langfuse tracing**, env-gated: callback handler on LangChain/
+  LangGraph runs plus spans around gateway calls; unset means untraced
+  with zero errors.
+- Project documentation: `CLAUDE.md`, `.claude/skills/` (add-a-provider,
+  run-the-eval-gate), architecture decision records in `docs/adr/`,
+  `CONTRIBUTING.md`, `SECURITY.md`, and a `Makefile` for the standard
+  verbs.
+
+[Unreleased]: https://github.com/aniketbochare/agentgate/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/aniketbochare/agentgate/releases/tag/v1.0.0

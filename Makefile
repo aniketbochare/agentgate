@@ -2,7 +2,7 @@
 # Prefers the project venv when it exists, like demo.sh does.
 PYTHON := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 
-.PHONY: setup run demo test eval lint docker-up docker-down
+.PHONY: setup run demo test eval lint docker-up docker-down mcp
 
 setup: ## Create .venv and install dependencies
 	python3 -m venv .venv
@@ -10,6 +10,9 @@ setup: ## Create .venv and install dependencies
 
 run: ## Serve the API + console on http://localhost:8000
 	$(PYTHON) -m uvicorn app.main:app --port 8000
+
+mcp: ## Serve the MCP server on stdio (needs the mcp extra: pip install -r requirements-optional.txt)
+	$(PYTHON) mcp/server.py
 
 demo: ## Scripted end-to-end demo (offline, must exit 0)
 	./demo.sh

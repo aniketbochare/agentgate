@@ -72,15 +72,33 @@ def build_dataset(
     system_prompt: str = DEFAULT_SYSTEM_PROMPT,
     eval_fraction: float = 0.1,
     screen: GuardrailScreen | None = None,
+    tenant: str | None = None,
 ) -> DatasetResult:
     """Curate resolution records into a train/eval instruction dataset.
 
     Pure and deterministic: same input, same output, same manifest.
     The screen is injectable so tests can count on the real rules path
     (the default) without a server.
+
+    Tenant boundary (ADR 0015): when `tenant` is given, the dataset
+    is built *for that tenant* and any record belonging to another
+    tenant is refused with ValueError — not filtered. A mixed-tenant
+    payload is a caller bug, and silently dropping the foreign
+    records would hide it while producing a dataset whose provenance
+    nobody can state. The check lives here, in the builder, so every
+    caller (the API endpoint, the training CLI, a future flywheel
+    job) gets the same refusal; before ADR 0015 it lived only in the
+    API layer, and a non-API caller could mix tenants freely.
     """
     if not 0.0 <= eval_fraction < 1.0:
         raise ValueError(f"eval_fraction must be in [0, 1), got {eval_fraction}")
+    if tenant is not None:
+        foreign = sorted({r.get("tenant", "default") for r in records} - {tenant})
+        if foreign:
+            raise ValueError(
+                f"records for other tenants present ({', '.join(foreign)}); "
+                f"datasets are built per tenant (building for '{tenant}')"
+            )
     screen = screen or GuardrailScreen()
     kept: list[dict] = []
     seen: set[str] = set()

@@ -153,6 +153,19 @@ def build_state() -> State:
                 "Set the key before exposing this API beyond a trusted network."
             ),
         )
+    # Tenant enforcement (ADR 0015): said out loud at startup too —
+    # an operator should be able to tell from the boot log whether
+    # tenant identity is a security boundary in this process or
+    # still the demo's routing label. Tenant names are logged; the
+    # keys themselves never are.
+    from .tenancy import enforcement_active, tenant_keys
+
+    if enforcement_active():
+        log_event(
+            "tenant_enforcement_active",
+            tenants=sorted(set(tenant_keys().values())),
+            detail="AGENTGATE_TENANT_KEYS is set: tenant-scoped endpoints enforce per-tenant credentials.",
+        )
     gateway = Gateway()
     guardrails = GuardrailScreen()
     prompts = PromptLibrary()

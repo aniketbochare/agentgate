@@ -87,6 +87,15 @@ class GraphResumeError(RuntimeError):
     """Raised when resume() names a thread with no paused handoff."""
 
 
+class ThreadTenantMismatch(RuntimeError):
+    """Raised when a caller acts on a thread owned by another tenant
+    (ADR 0015). Kept distinct from GraphResumeError so the API layer
+    can answer 404 — the non-disclosure response — instead of the
+    409 a genuinely unpaused thread gets: a caller from tenant B
+    must not be able to distinguish "tenant A's thread exists and is
+    paused" from "no such thread"."""
+
+
 class AgentState(TypedDict, total=False):
     task: str
     tenant: str
@@ -103,6 +112,12 @@ class GraphAgentRunner:
     def __init__(self, rag: RagService, max_steps: int = 5, checkpointer=None):
         self.rag = rag
         self.max_steps = max_steps
+        # Thread ownership (ADR 0015): thread_id -> tenant that
+        # started the run. The checkpointed graph state also carries
+        # the tenant (AgentState.tenant) and resume() prefers that —
+        # it survives a restart on the SQLite checkpointer, where
+        # this in-memory map does not.
+        self._thread_tenants: dict[str, str] = {}
         # The planner is policy, not runtime: reuse it verbatim so the
         # two runtimes can be compared step for step.
         self._planner = AgentRuntime({}, max_steps=max_steps)
@@ -197,6 +212,19 @@ class GraphAgentRunner:
         config["configurable"] = {"thread_id": thread_id}
         return config
 
+    def thread_tenant(self, thread_id: str) -> str | None:
+        """The tenant that owns a thread, when known: the
+        checkpointed state first (authoritative, restart-proof),
+        then this process's run registry. None when the thread is
+        unknown to both — the caller decides what that means (the
+        API layer treats an unknown thread as not-found anyway)."""
+        snapshot = self.graph.get_state(self._config(thread_id, None))
+        if snapshot and snapshot.values:
+            tenant = snapshot.values.get("tenant")
+            if tenant:
+                return str(tenant)
+        return self._thread_tenants.get(thread_id)
+
     def run(
         self,
         tenant: str,
@@ -206,10 +234,24 @@ class GraphAgentRunner:
         trace_id: str | None = None,
     ) -> dict:
         thread_id = thread_id or uuid.uuid4().hex
+        owner = self.thread_tenant(thread_id)
+        if owner is not None and owner != tenant:
+            # Thread-id squatting: a caller-supplied thread_id that
+            # already belongs to another tenant is refused before
+            # any state is touched — otherwise the invoke below
+            # would write tenant B's task into tenant A's checkpoint.
+            raise ThreadTenantMismatch(f"thread '{thread_id}' belongs to another tenant")
+        self._thread_tenants[thread_id] = tenant
         result = self.graph.invoke({"task": task, "tenant": tenant}, self._config(thread_id, trace_id, tenant))
         return self._to_response(result, thread_id)
 
-    def resume(self, thread_id: str, approved: bool, *, trace_id: str | None = None) -> dict:
+    def resume(
+        self, thread_id: str, approved: bool, *, tenant: str | None = None, trace_id: str | None = None
+    ) -> dict:
+        if tenant is not None:
+            owner = self.thread_tenant(thread_id)
+            if owner is not None and owner != tenant:
+                raise ThreadTenantMismatch(f"thread '{thread_id}' belongs to another tenant")
         snapshot = self.graph.get_state(self._config(thread_id, trace_id))
         if not snapshot or not snapshot.next:
             raise GraphResumeError(f"no paused agent run for thread_id '{thread_id}'")

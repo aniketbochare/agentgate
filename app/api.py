@@ -22,6 +22,7 @@ from .gateway import Message, ProviderError, make_cache_key, retry_after_header
 from .metrics import REGISTRY as METRICS
 from .observability import log_event, new_trace_id
 from .prompts import PromptNotFound
+from .tenancy import Principal, TenantDenied, authorize_tenant, enforcement_active, principal_for
 
 router = APIRouter()
 
@@ -47,6 +48,12 @@ router = APIRouter()
 #   configured, `require_promotion_key` refuses outright — a
 #   privileged, hard-to-reverse action is never available
 #   unauthenticated, demo mode or not.
+#
+# Tenant identity (ADR 0015) is the companion layer, in app.tenancy:
+# per-tenant keys (`AGENTGATE_TENANT_KEYS`) bind a credential to one
+# tenant, and while any are configured, every tenant-scoped endpoint
+# enforces that binding (see `enforce_tenant` below). The admin key
+# above remains the global operator credential.
 # --------------------------------------------------------------------------
 API_KEY_ENV = "AGENTGATE_API_KEY"
 
@@ -100,6 +107,42 @@ def require_promotion_key(request: Request) -> str:
     if not _bearer_ok(request, configured):
         _unauthorized(f"model promotion requires the {API_KEY_ENV} bearer token")
     return "api-key"
+
+
+# --------------------------------------------------------------------------
+# Tenant-boundary enforcement (ADR 0015, app.tenancy has the model).
+#
+# Every endpoint that names a tenant — in a body field, a path
+# segment or a query parameter — passes that tenant through
+# `enforce_tenant` before touching any store. The policy itself lives
+# in app.tenancy.authorize_tenant; this layer only resolves the
+# request's principal and maps a denial onto HTTP: 401 for an
+# anonymous caller while enforcement is active, 404 for a tenant
+# principal naming another tenant (non-disclosure — the response is
+# the same as "this does not exist", so the endpoint cannot be used
+# to probe which tenants or resources exist). When no tenant keys
+# are configured, enforcement is inactive and every check below is a
+# no-op: the demo posture, unchanged.
+# --------------------------------------------------------------------------
+def principal_of(request: Request) -> Principal:
+    return principal_for(request.headers.get("authorization"))
+
+
+def enforce_tenant(request: Request, tenant: str) -> Principal:
+    """Authorize the request's principal for `tenant` or raise the
+    HTTP denial. Returns the principal for endpoints that shape
+    their response by caller (list filtering, stats)."""
+    principal = principal_of(request)
+    try:
+        authorize_tenant(principal, tenant)
+    except TenantDenied as exc:
+        if exc.status == 401:
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "unauthorized", "message": exc.message},
+            ) from exc
+        raise HTTPException(status_code=404, detail="not found for this tenant") from exc
+    return principal
 
 
 def state(request: Request):
@@ -198,6 +241,7 @@ def _screen_and_limit(st, req: ChatRequest, messages: list[Message], trace_id: s
 
 @router.post("/gateway/chat")
 def gateway_chat(req: ChatRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     st = state(request)
     trace_id = trace_id_of(request)
     messages, prompt_version, via_experiment = _resolve_messages(st, req)
@@ -243,6 +287,7 @@ def gateway_chat_stream(req: ChatRequest, request: Request):
     Streams are never cached — a cached stream would be a recording, not
     a stream — but guardrails and rate limiting apply exactly as on the
     plain endpoint, and both are enforced *before* the stream opens."""
+    enforce_tenant(request, req.tenant)
     st = state(request)
     trace_id = trace_id_of(request)
     messages, _prompt_version, _via = _resolve_messages(st, req)
@@ -269,6 +314,29 @@ def gateway_stats(request: Request):
     st = state(request)
     stats = st.gateway.stats()
     stats["guardrails"] = st.guardrails.stats()
+    # Tenant boundary (ADR 0015): the stats rollup is per-tenant
+    # operational data — spend, volume, error rates. While tenant
+    # enforcement is active, a tenant principal sees only its own
+    # rows (ledger groups, limiter buckets, canary configs) and an
+    # anonymous caller sees none of it. The circuit-breaker and
+    # cache sections stay: they are shared-infrastructure aggregates
+    # keyed by provider/model, carrying no tenant's data. The admin
+    # principal — and open demo mode — get the full operator view.
+    principal = principal_of(request)
+    if enforcement_active() and principal.kind != "admin":
+        if principal.kind != "tenant":
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "unauthorized", "message": "a tenant or admin credential is required"},
+            )
+        own = principal.tenant
+        stats["groups"] = [g for g in stats["groups"] if g["tenant"] == own]
+        stats["total_requests"] = sum(g["requests"] for g in stats["groups"])
+        stats["rate_limiter"]["tenants"] = [
+            t for t in stats["rate_limiter"].get("tenants", []) if t["tenant"] == own
+        ]
+        stats["canary"] = [c for c in stats["canary"] if c["tenant"] == own]
+        stats["tenant_view"] = own
     return stats
 
 
@@ -297,17 +365,33 @@ class ExperimentRequest(BaseModel):
 
 @router.post("/prompts", status_code=201, dependencies=[Depends(require_admin_key)])
 def create_prompt(req: PromptCreate, request: Request):
+    enforce_tenant(request, req.tenant)
     version = state(request).prompts.create(req.tenant, req.name, req.template, req.note, req.activate)
     return {"tenant": req.tenant, "name": req.name, "version": version.version, "status": version.status}
 
 
 @router.get("/prompts")
 def list_prompts(request: Request):
-    return {"prompts": state(request).prompts.list_prompts()}
+    prompts = state(request).prompts.list_prompts()
+    # Tenant boundary (ADR 0015): the list spans every tenant's
+    # prompt names/versions/experiments. While enforcement is
+    # active a tenant principal sees only its own tenant's entries
+    # and an anonymous caller is refused; admin and demo mode see
+    # the full operator list, as before.
+    principal = principal_of(request)
+    if enforcement_active() and principal.kind != "admin":
+        if principal.kind != "tenant":
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "unauthorized", "message": "a tenant or admin credential is required"},
+            )
+        prompts = [p for p in prompts if p["tenant"] == principal.tenant]
+    return {"prompts": prompts}
 
 
 @router.get("/prompts/{tenant}/{name}")
 def get_prompt(tenant: str, name: str, request: Request):
+    enforce_tenant(request, tenant)
     st = state(request)
     try:
         rec = st.prompts.get(tenant, name)
@@ -329,6 +413,7 @@ def get_prompt(tenant: str, name: str, request: Request):
 
 @router.post("/prompts/{tenant}/{name}/activate/{version}", dependencies=[Depends(require_admin_key)])
 def activate_prompt(tenant: str, name: str, version: int, request: Request):
+    enforce_tenant(request, tenant)
     try:
         rec = state(request).prompts.activate(tenant, name, version)
     except PromptNotFound as exc:
@@ -338,6 +423,7 @@ def activate_prompt(tenant: str, name: str, version: int, request: Request):
 
 @router.post("/prompts/{tenant}/{name}/rollback", dependencies=[Depends(require_admin_key)])
 def rollback_prompt(tenant: str, name: str, request: Request):
+    enforce_tenant(request, tenant)
     try:
         rec = state(request).prompts.rollback(tenant, name)
     except PromptNotFound as exc:
@@ -347,6 +433,7 @@ def rollback_prompt(tenant: str, name: str, request: Request):
 
 @router.post("/prompts/{tenant}/{name}/experiment", dependencies=[Depends(require_admin_key)])
 def set_experiment(tenant: str, name: str, req: ExperimentRequest, request: Request):
+    enforce_tenant(request, tenant)
     try:
         rec = state(request).prompts.set_experiment(tenant, name, req.version, req.percent)
     except PromptNotFound as exc:
@@ -358,6 +445,7 @@ def set_experiment(tenant: str, name: str, req: ExperimentRequest, request: Requ
 
 @router.post("/prompts/render")
 def render_prompt(req: RenderRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     try:
         rendered = state(request).prompts.render(req.tenant, req.name, req.variables, req.bucket_key)
     except PromptNotFound as exc:
@@ -389,6 +477,7 @@ class RagQueryRequest(BaseModel):
 
 @router.post("/rag/ingest", status_code=201, dependencies=[Depends(require_admin_key)])
 def rag_ingest(req: IngestRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     store = state(request).store_factory(req.tenant)
     total = 0
     per_doc = {}
@@ -423,6 +512,7 @@ def _slugify(title: str) -> str:
 
 @router.post("/rag/articles", status_code=201, dependencies=[Depends(require_admin_key)])
 def add_article(req: ArticleRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     st = state(request)
     if not req.text.strip():
         raise HTTPException(status_code=422, detail="article text is empty")
@@ -441,12 +531,14 @@ def add_article(req: ArticleRequest, request: Request):
 
 @router.get("/rag/articles")
 def list_articles(request: Request, tenant: str = "default"):
+    enforce_tenant(request, tenant)
     st = state(request)
     return {"tenant": tenant, "articles": list(st.kb_articles.get(tenant, []))}
 
 
 @router.delete("/rag/articles/{article_id}", dependencies=[Depends(require_admin_key)])
 def delete_article(article_id: str, request: Request, tenant: str = "default"):
+    enforce_tenant(request, tenant)
     st = state(request)
     registry = st.kb_articles.get(tenant, [])
     entry = next((a for a in registry if a["id"] == article_id), None)
@@ -459,6 +551,7 @@ def delete_article(article_id: str, request: Request, tenant: str = "default"):
 
 @router.post("/rag/query")
 def rag_query(req: RagQueryRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     st = state(request)
     trace_id = trace_id_of(request)
     # Prefer the LangChain chain (retriever -> Prompt Library -> gateway
@@ -490,10 +583,16 @@ class AgentRunRequest(BaseModel):
 class AgentResumeRequest(BaseModel):
     thread_id: str
     approved: bool
+    # Optional (ADR 0015): the tenant delivering the human decision.
+    # The runner checks it against the thread's owning tenant; while
+    # tenant enforcement is active, a tenant principal's credential
+    # supplies the tenant and this field must agree with it.
+    tenant: str | None = None
 
 
 @router.post("/agents/run")
 def agent_run(req: AgentRunRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     import time as _time
 
     _agent_started = _time.perf_counter()
@@ -502,7 +601,15 @@ def agent_run(req: AgentRunRequest, request: Request):
     # Prefer the LangGraph runtime (real interrupt-based handoff); the
     # hand-rolled runtime answers when LangGraph is absent. Same contract.
     if st.agent_graph is not None:
-        result = st.agent_graph.run(req.tenant, req.task, thread_id=req.thread_id, trace_id=trace_id)
+        from .agents.graph import ThreadTenantMismatch
+
+        try:
+            result = st.agent_graph.run(req.tenant, req.task, thread_id=req.thread_id, trace_id=trace_id)
+        except ThreadTenantMismatch as exc:
+            # A caller-supplied thread_id owned by another tenant:
+            # 404, not 409 — the endpoint does not confirm the
+            # thread exists (ADR 0015 non-disclosure).
+            raise HTTPException(status_code=404, detail="no agent thread for this tenant") from exc
         response = {**result, "trace_id": trace_id}
     else:
         runtime = AgentRuntime(build_tools(st.rag, req.tenant))
@@ -528,17 +635,44 @@ def agent_run(req: AgentRunRequest, request: Request):
 
 @router.post("/agents/resume")
 def agent_resume(req: AgentResumeRequest, request: Request):
-    """Deliver a human decision to a paused (needs_human) LangGraph run."""
+    """Deliver a human decision to a paused (needs_human) LangGraph run.
+
+    Tenant boundary (ADR 0015): a thread belongs to the tenant that
+    started the run, and only that tenant may deliver the decision.
+    Before this check existed the endpoint took no tenant at all —
+    anyone who learned a thread_id (it is returned in run responses)
+    could approve or decline another tenant's human handoff. The
+    runner enforces ownership against the checkpointed state; this
+    layer resolves whose tenant counts (a tenant principal's
+    credential wins over the body field) and maps a mismatch to 404
+    so the endpoint never confirms another tenant's thread exists.
+    """
     st = state(request)
     if st.agent_graph is None:
         raise HTTPException(
             status_code=409,
             detail="agent resume requires the LangGraph runtime, which is not available in this deployment",
         )
-    from .agents.graph import GraphResumeError
+    from .agents.graph import GraphResumeError, ThreadTenantMismatch
 
+    principal = principal_of(request)
+    effective_tenant = req.tenant
+    if enforcement_active():
+        if principal.kind == "tenant":
+            if req.tenant is not None and req.tenant != principal.tenant:
+                raise HTTPException(status_code=404, detail="no paused agent run for this thread")
+            effective_tenant = principal.tenant
+        elif principal.kind != "admin":
+            raise HTTPException(
+                status_code=401,
+                detail={"error": "unauthorized", "message": "a tenant or admin credential is required"},
+            )
     try:
-        result = st.agent_graph.resume(req.thread_id, req.approved, trace_id=trace_id_of(request))
+        result = st.agent_graph.resume(
+            req.thread_id, req.approved, tenant=effective_tenant, trace_id=trace_id_of(request)
+        )
+    except ThreadTenantMismatch as exc:
+        raise HTTPException(status_code=404, detail="no paused agent run for this thread") from exc
     except GraphResumeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {**result, "trace_id": trace_id_of(request)}
@@ -592,12 +726,14 @@ def _registry_error(exc: Exception):
 
 @router.get("/finetuning/models")
 def list_finetuned_models(request: Request, tenant: str = "default"):
+    enforce_tenant(request, tenant)
     registry = _registry(request)
     return {"tenant": tenant, "models": registry.list(tenant)}
 
 
 @router.post("/finetuning/models", status_code=201)
 def register_finetuned_model(req: ModelRegisterRequest, request: Request, actor: str = Depends(require_admin_key)):
+    enforce_tenant(request, req.tenant)
     registry = _registry(request)
     try:
         entry = registry.register(
@@ -619,6 +755,7 @@ def promote_finetuned_model(
 ):
     from .finetuning import PromotionBlocked
 
+    enforce_tenant(request, req.tenant)
     registry = _registry(request)
     try:
         entry = registry.promote(req.tenant, model_id, actor=actor)
@@ -633,6 +770,7 @@ def promote_finetuned_model(
 def retire_finetuned_model(
     model_id: str, req: TenantScopedRequest, request: Request, actor: str = Depends(require_admin_key)
 ):
+    enforce_tenant(request, req.tenant)
     registry = _registry(request)
     try:
         entry = registry.retire(req.tenant, model_id, actor=actor)
@@ -665,7 +803,21 @@ def list_canary_configs(request: Request, tenant: str | None = None):
     manager = _canary_manager(request)
     configs = manager.all()
     if tenant is not None:
+        enforce_tenant(request, tenant)
         configs = [c for c in configs if c["tenant"] == tenant]
+    else:
+        # The unfiltered list spans every tenant's rollout state.
+        # While enforcement is active it narrows to the caller's own
+        # tenant (admin keeps the operator view; anonymous is
+        # refused) — ADR 0015.
+        principal = principal_of(request)
+        if enforcement_active() and principal.kind != "admin":
+            if principal.kind != "tenant":
+                raise HTTPException(
+                    status_code=401,
+                    detail={"error": "unauthorized", "message": "a tenant or admin credential is required"},
+                )
+            configs = [c for c in configs if c["tenant"] == principal.tenant]
     return {"canary": configs}
 
 
@@ -673,6 +825,7 @@ def list_canary_configs(request: Request, tenant: str | None = None):
 def set_canary_config(
     model_id: str, req: CanaryRequest, request: Request, actor: str = Depends(require_promotion_key)
 ):
+    enforce_tenant(request, req.tenant)
     registry = _registry(request)
     try:
         entry = registry.get(req.tenant, model_id)
@@ -709,6 +862,7 @@ def set_canary_config(
 def clear_canary_config(
     model_id: str, request: Request, tenant: str, actor: str = Depends(require_promotion_key)
 ):
+    enforce_tenant(request, tenant)
     manager = _canary_manager(request)
     config = manager.get(tenant)
     if config is None or config.model_id != model_id:
@@ -723,17 +877,14 @@ def build_finetuning_dataset(req: DatasetBuildRequest, request: Request):
     """Curate resolution records into a dataset and return the
     manifest. Tenant-scoped by construction: records belonging to
     other tenants are refused, not filtered — a mixed-tenant payload
-    is a caller bug, and silent filtering would hide it."""
+    is a caller bug, and silent filtering would hide it. The refusal
+    itself lives in the builder (ADR 0015), so non-API callers get
+    the same boundary; this layer only maps it to 422."""
     from .finetuning import build_dataset
 
-    foreign = sorted({r.get("tenant", "default") for r in req.records} - {req.tenant})
-    if foreign:
-        raise HTTPException(
-            status_code=422,
-            detail=f"records for other tenants present ({', '.join(foreign)}); datasets are built per tenant",
-        )
+    enforce_tenant(request, req.tenant)
     try:
-        result = build_dataset(req.records, eval_fraction=req.eval_fraction)
+        result = build_dataset(req.records, eval_fraction=req.eval_fraction, tenant=req.tenant)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"tenant": req.tenant, "manifest": result.manifest}
@@ -782,6 +933,7 @@ async def speech_transcribe(
     tenant: str = Form("default"),
     file: UploadFile = File(...),
 ):
+    enforce_tenant(request, tenant)
     speech = _speech(request)
     audio = await file.read()
     try:
@@ -813,6 +965,7 @@ async def speech_transcribe(
 
 @router.post("/speech/synthesize", dependencies=[Depends(require_admin_key)])
 def speech_synthesize(req: SynthesizeRequest, request: Request):
+    enforce_tenant(request, req.tenant)
     speech = _speech(request)
     try:
         result = speech.synthesize(req.tenant, req.text, req.voice_id)
@@ -843,11 +996,14 @@ def speech_synthesize(req: SynthesizeRequest, request: Request):
 # Surveys (Chapter 3): the post-resolution loop.
 #
 # Submission is customer-facing, so it is open like the conversational
-# endpoints — the offer rule (resolved conversations only) is the
-# control, enforced where offers are made (agent runs). The summary
-# is an operator read over tenant data, so it sits behind the admin
-# key even though it is a GET: it is the one read that aggregates
-# customer sentiment, and the spec for it is explicit.
+# endpoints in demo mode — the offer rule (resolved conversations
+# only) is the control, enforced where offers are made (agent runs).
+# While tenant enforcement is active (ADR 0015) submission requires
+# the tenant's credential like every other tenant-scoped endpoint.
+# The summary is an operator read over tenant data, so it sits
+# behind the admin key even though it is a GET: it is the one read
+# that aggregates customer sentiment, and the spec for it is
+# explicit.
 # --------------------------------------------------------------------------
 class SurveySubmitRequest(BaseModel):
     tenant: str = "default"
@@ -859,6 +1015,14 @@ class SurveySubmitRequest(BaseModel):
 
 @router.post("/surveys", status_code=201)
 def submit_survey(req: SurveySubmitRequest, request: Request):
+    # Tenant boundary (ADR 0015): submission stays open in demo mode
+    # (it is the customer-facing end of the survey loop), but while
+    # tenant enforcement is active the submitter must hold the
+    # tenant's credential — otherwise anyone could poison any
+    # tenant's CSAT by naming it. A tenant's own integration submits
+    # server-side with its key; that is the deployment shape the
+    # rule assumes, and ADR 0015 states the trade-off.
+    enforce_tenant(request, req.tenant)
     surveys = state(request).surveys
     if surveys is None:
         raise HTTPException(status_code=503, detail="survey service is not configured")
@@ -881,6 +1045,7 @@ def submit_survey(req: SurveySubmitRequest, request: Request):
 
 @router.get("/surveys/summary", dependencies=[Depends(require_admin_key)])
 def survey_summary(request: Request, tenant: str = "default"):
+    enforce_tenant(request, tenant)
     surveys = state(request).surveys
     if surveys is None:
         raise HTTPException(status_code=503, detail="survey service is not configured")

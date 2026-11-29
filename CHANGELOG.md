@@ -4,6 +4,28 @@ All notable changes to AgentGate are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **OpenBao secrets vault (ADR 0008)** — a secrets-provider seam
+  (`app/secrets/`): environment variables remain the default source;
+  when `OPENBAO_ADDR` is set, the app authenticates to a self-hosted
+  OpenBao vault (token for dev, AppRole for machines), reads one
+  KV v2 document, and overlays it onto its config at startup, before
+  the gateway is constructed — vault wins for keys it holds, env
+  fills the gaps. An unreachable vault, a missing document or missing
+  keys degrade to env values with structured warning events; startup
+  never crashes on its vault, and secret values are never logged.
+  Ships with a profile-gated dev-mode `openbao` compose service, a
+  least-privilege read-only policy and a production-style server
+  config in `infra/openbao/`, and an idempotent
+  `scripts/seed-vault.sh` (KV v2 + policy + placeholder keys + file
+  audit device). OpenBao is the Linux Foundation fork of HashiCorp
+  Vault's last MPL-licensed release — same API, open-source licence.
+  No new dependencies: the client wraps `httpx`, already a core
+  requirement, so core requirements are unchanged again.
+
 ## [1.1.0] - 2026-11-29
 
 ### Added — cheap vector stores (ADR 0004 amendment, 2026-11-29)

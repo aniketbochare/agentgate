@@ -12,6 +12,7 @@ decision, and the consequences we accepted — including the ones that hurt.
 | [0004](0004-qdrant-with-managed-vertex-option.md) | Qdrant, with a managed Vertex option |
 | [0005](0005-rule-based-guardrails-first.md) | Rule-based guardrails first |
 | [0006](0006-cost-ladder-routing.md) | Cost-ladder routing |
+| [0007](0007-phase3-cloud-seams-scale-to-zero.md) | Phase 3: cloud seams, env-gated, scale-to-zero or not at all |
 
 The design these decisions add up to is written up as
 [RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),

@@ -31,12 +31,21 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
+from ..events import EVENT_CONVERSATION_COMPLETED, build_event_publisher
 from ..observability import log_gateway_call, new_trace_id, trace_span
 from .breaker import BreakerRegistry
 from .cache import ResponseCache
 from .limiter import TokenBucketLimiter
 from .models import Completion, LedgerEntry, Message, estimate_tokens
-from .providers import BaseProvider, ProviderError, build_providers, default_gemini_model, default_groq_model
+from .providers import (
+    BaseProvider,
+    ProviderError,
+    build_providers,
+    default_gemini_model,
+    default_groq_model,
+    default_ollama_model,
+)
+from .sinks import build_ledger_sink
 
 
 @dataclass
@@ -66,11 +75,21 @@ class Gateway:
         default_burst: int = 20,
         cache_ttl_seconds: float = 60.0,
         time_fn: Callable[[], float] = time.monotonic,
+        ledger_sink=None,
+        event_publisher=None,
     ):
         self.providers = providers or build_providers()
         self.routes = routes or dict(DEFAULT_ROUTES)
         self._install_live_routes()
         self.ledger: list[LedgerEntry] = []
+        # Phase 3 seams, both env-selected and both inert by default:
+        # a ledger sink (JSONL / BigQuery) mirrors every entry somewhere
+        # durable, and an event publisher emits conversation.completed
+        # per finished turn. Explicit constructor arguments win over env
+        # (that is how tests inject fakes).
+        self.ledger_sink = ledger_sink if ledger_sink is not None else build_ledger_sink()
+        self.ledger_sink_errors = 0
+        self.events = event_publisher if event_publisher is not None else build_event_publisher()
         self.breakers = BreakerRegistry(
             failure_threshold=breaker_threshold,
             cooldown_seconds=breaker_cooldown_seconds,
@@ -166,12 +185,70 @@ class Gateway:
                     fallback=[("mock", "mock-1")],
                 ),
             )
+            if os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("VERTEXAI_PROJECT"):
+                # Vertex AI serving of the same Gemini model: the route
+                # differs from globex/acme only in the model string's
+                # prefix, which is the whole point of the transport —
+                # "run it on Vertex" is a config decision, not a code
+                # change. Auth is ADC, not an API key (Phase 3).
+                self.routes.setdefault(
+                    "vertex",
+                    Route(
+                        primary=("litellm", f"vertex_ai/{default_gemini_model()}"),
+                        fallback=[("mock", "mock-1")],
+                    ),
+                )
+            if os.environ.get("OLLAMA_HOST"):
+                # The any-model claim extends to a laptop: a tenant
+                # whose primary is a local Ollama server. No key, no
+                # cloud, no metered cost — the fallback to the mock is
+                # what answers when the laptop is asleep (Phase 3).
+                self.routes.setdefault(
+                    "offline-local",
+                    Route(
+                        primary=("litellm", f"ollama/{default_ollama_model()}"),
+                        fallback=[("mock", "mock-1")],
+                    ),
+                )
 
     def set_route(self, tenant: str, route: Route) -> None:
         self.routes[tenant] = route
 
     def route_for(self, tenant: str) -> Route:
         return self.routes.get(tenant) or self.routes["*"]
+
+    def _record(self, entry: LedgerEntry) -> None:
+        """Append to the in-memory ledger (stats roll it up) and mirror
+        to the configured sink. A sink failure is counted, never raised:
+        cost persistence is observability, not the request path."""
+        self.ledger.append(entry)
+        if self.ledger_sink is not None:
+            try:
+                self.ledger_sink.append(entry)
+            except Exception:
+                self.ledger_sink_errors += 1
+
+    def _emit_completed(self, tenant: str, completion: Completion, trace_id: str) -> None:
+        """Emit conversation.completed for a finished turn. Fire-and-
+        forget: publisher failures are swallowed for the same reason
+        sink failures are — the answer is already computed."""
+        try:
+            self.events.publish(
+                EVENT_CONVERSATION_COMPLETED,
+                {
+                    "tenant": tenant,
+                    "provider": completion.provider,
+                    "model": completion.model,
+                    "tokens_in": completion.tokens_in,
+                    "tokens_out": completion.tokens_out,
+                    "cost_usd": completion.cost_usd,
+                    "latency_ms": completion.latency_ms,
+                    "cached": completion.cached,
+                    "trace_id": trace_id,
+                },
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Non-streaming chat
@@ -189,6 +266,7 @@ class Gateway:
         if cache_key is not None and use_cache:
             hit = self._cache_lookup(cache_key, tenant, trace_id)
             if hit is not None:
+                self._emit_completed(tenant, hit, trace_id)
                 return hit
         with trace_span("gateway.chat", tenant=tenant, trace_id=trace_id):
             completion = self._route_and_call(tenant, messages, trace_id)
@@ -196,6 +274,7 @@ class Gateway:
             # Only successes reach this line — errors raise out of
             # _route_and_call — so the cache can never store a failure.
             self.cache.put(cache_key, completion)
+        self._emit_completed(tenant, completion, trace_id)
         return completion
 
     def _cache_lookup(self, cache_key: str, tenant: str, trace_id: str) -> Completion | None:
@@ -217,7 +296,7 @@ class Gateway:
             latency_ms=latency_ms,
             cached=True,
         )
-        self.ledger.append(
+        self._record(
             LedgerEntry(tenant, stored.provider, stored.model, stored.tokens_in, stored.tokens_out, 0.0, latency_ms, ok=True, cached=True)
         )
         log_gateway_call(
@@ -254,7 +333,7 @@ class Gateway:
                 except ProviderError as exc:
                     last_error = exc
                     breaker.record_failure()
-                    self.ledger.append(
+                    self._record(
                         LedgerEntry(tenant, provider_name, model, 0, 0, 0.0, 0.0, ok=False, error=str(exc))
                     )
                     log_gateway_call(
@@ -272,7 +351,7 @@ class Gateway:
                     )
                     continue
                 breaker.record_success()
-                self.ledger.append(
+                self._record(
                     LedgerEntry(
                         tenant,
                         provider_name,
@@ -344,7 +423,7 @@ class Gateway:
             except ProviderError as exc:
                 last_error = exc
                 breaker.record_failure()
-                self.ledger.append(
+                self._record(
                     LedgerEntry(tenant, provider_name, model, 0, 0, 0.0, 0.0, ok=False, error=str(exc))
                 )
                 log_gateway_call(
@@ -383,7 +462,7 @@ class Gateway:
                     latency_ms=0.0,
                 )
             breaker.record_success()
-            self.ledger.append(
+            self._record(
                 LedgerEntry(
                     tenant,
                     provider_name,
@@ -408,6 +487,7 @@ class Gateway:
                 breaker_state=breaker.state,
                 streamed=True,
             )
+            self._emit_completed(tenant, completion, trace_id)
             yield {
                 "type": "done",
                 "provider": completion.provider,
@@ -467,6 +547,8 @@ class Gateway:
         return {
             "groups": out,
             "total_requests": len(self.ledger),
+            "ledger_sink": type(self.ledger_sink).__name__ if self.ledger_sink is not None else None,
+            "ledger_sink_errors": self.ledger_sink_errors,
             "circuit_breakers": self.breakers.snapshots(),
             "rate_limiter": self.limiter.snapshot(),
             "cache": self.cache.snapshot(),

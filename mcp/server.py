@@ -14,6 +14,9 @@ Run it (from the repo root, in a venv with the optional extras):
     pip install -r requirements-optional.txt
     python mcp/server.py
 
+For the remote (streamable HTTP, bearer-authenticated) transport of
+the same tools, see `http_server.py` in this directory and ADR 0009.
+
 Provider keys work exactly as for the API: set them in the MCP host's
 env configuration and routing lights up; unset, the server answers on
 the deterministic mock provider. See mcp/README.md for host configs.
@@ -41,20 +44,13 @@ def _load_handlers():
 handlers = _load_handlers()
 
 
-def build_server(state=None):
-    """Construct the FastMCP server with the four AgentGate tools.
+def _register_tools(server, state):
+    """Register the four AgentGate tools on a FastMCP instance.
 
-    `state` is the platform state the tools will call (tests inject a
-    fresh one); None means the handlers' lazy singleton."""
-    try:
-        from mcp.server.fastmcp import FastMCP
-    except ImportError as exc:
-        raise RuntimeError(
-            "the MCP server needs the mcp SDK (optional extra): "
-            "pip install -r requirements-optional.txt"
-        ) from exc
-
-    server = FastMCP("agentgate")
+    The one place tool wiring lives: the stdio server (below) and the
+    streamable-HTTP server (`http_server.py`) both build through here,
+    so the two transports can never drift apart — same tools, same
+    handlers, same service layer."""
 
     @server.tool()
     def gateway_chat(tenant: str, message: str) -> dict:
@@ -81,6 +77,31 @@ def build_server(state=None):
         return handlers.kb_list_articles(tenant, state=state)
 
     return server
+
+
+def build_fastmcp(state=None, **settings):
+    """Construct a FastMCP server with the four AgentGate tools.
+
+    `state` is the platform state the tools will call (tests inject a
+    fresh one); None means the handlers' lazy singleton. Extra keyword
+    arguments are FastMCP settings (host, port, streamable_http_path,
+    json_response, …) — the HTTP transport passes its own; stdio needs
+    none."""
+    try:
+        from mcp.server.fastmcp import FastMCP
+    except ImportError as exc:
+        raise RuntimeError(
+            "the MCP server needs the mcp SDK (optional extra): "
+            "pip install -r requirements-optional.txt"
+        ) from exc
+
+    return _register_tools(FastMCP("agentgate", **settings), state)
+
+
+def build_server(state=None):
+    """The stdio server, as before: a default-settings FastMCP with
+    the four tools (kept as the entry point existing callers use)."""
+    return build_fastmcp(state=state)
 
 
 def main() -> None:

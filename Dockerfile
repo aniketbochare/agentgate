@@ -6,16 +6,30 @@
 # $PORT when set (Cloud Run injects it, default 8080) and 8000 locally,
 # which is what docker-compose maps.
 #
-# Only core requirements are installed. The Phase 3 cloud extras
-# (requirements-optional.txt) are deliberately NOT in this image: the
-# deployed demo runs the env-gated seams in their offline configuration,
-# and a deployment that actually enables BigQuery/PubSub/Vertex builds
-# from this same Dockerfile with the optional file layered in.
+# Only core requirements are installed by default. The Phase 3 cloud
+# extras (requirements-optional.txt) are deliberately NOT in the
+# default image: the deployed demo runs the env-gated seams in their
+# offline configuration, and a deployment that actually enables
+# BigQuery/PubSub/Vertex — or the remote MCP server (ADR 0009), whose
+# SDK is an optional extra — builds from this same Dockerfile with
+# INSTALL_OPTIONAL=1:
+#
+#   docker build --build-arg INSTALL_OPTIONAL=1 -t agentgate-mcp .
+#   docker run -e AGENTGATE_MCP_TOKEN=… -e MCP_HTTP_HOST=0.0.0.0 \
+#     -p 8765:8765 agentgate-mcp python mcp/http_server.py
+#
+# (The image HEALTHCHECK below probes the API app; an MCP deployment
+# overrides it — the MCP server's own probe is the unauthenticated
+# /healthz.)
 
 FROM python:3.12-slim AS builder
+ARG INSTALL_OPTIONAL=0
 WORKDIR /build
-COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+COPY requirements.txt requirements-optional.txt ./
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt \
+    && if [ "$INSTALL_OPTIONAL" = "1" ]; then \
+         pip install --no-cache-dir --prefix=/install -r requirements-optional.txt; \
+       fi
 
 FROM python:3.12-slim
 RUN groupadd --system agentgate && useradd --system --gid agentgate --home-dir /srv/agentgate agentgate
@@ -24,6 +38,7 @@ WORKDIR /srv/agentgate
 COPY app ./app
 COPY data ./data
 COPY web ./web
+COPY mcp ./mcp
 USER agentgate
 
 EXPOSE 8080

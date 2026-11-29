@@ -65,7 +65,7 @@
       <button id="declineBtn" type="button" class="ghost">Decline</button>
     </div>
     <form id="composer" class="composer">
-      <button id="micBtn" class="mic" type="button" title="Voice input (Web Speech API)">🎙</button>
+      <button id="micBtn" class="mic" type="button" title="Voice input">🎙</button>
       <input id="input" type="text" placeholder="Type a message, or tap the mic and talk…" autocomplete="off">
       <button id="sendBtn" type="submit">Send</button>
     </form>
@@ -76,11 +76,11 @@
   <aside class="pipeline-card">
     <h2>Voice flow</h2>
     <ol id="pipeline" class="pipeline">
-      <li data-stage="stt"><span class="dot"></span><div><b>STT</b><small>Web Speech API — your voice to text</small></div></li>
+      <li data-stage="stt"><span class="dot"></span><div><b>STT</b><small>server speech service when configured — else Web Speech API</small></div></li>
       <li data-stage="guardrails"><span class="dot"></span><div><b>Guardrails</b><small>injection / PII screen before anything runs</small></div></li>
       <li data-stage="gateway"><span class="dot"></span><div><b>LLM Gateway</b><small>routing · fallback · breaker · cost ledger</small></div></li>
       <li data-stage="rag"><span class="dot"></span><div><b>RAG / Agent</b><small>grounded retrieval or LangGraph tools</small></div></li>
-      <li data-stage="tts"><span class="dot"></span><div><b>TTS</b><small>browser voice or ElevenLabs</small></div></li>
+      <li data-stage="tts"><span class="dot"></span><div><b>TTS</b><small>server speech service when configured — else browser voice or ElevenLabs</small></div></li>
     </ol>
     <div class="stats-box">
       <h3>Last reply</h3>

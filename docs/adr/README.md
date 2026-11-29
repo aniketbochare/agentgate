@@ -14,6 +14,12 @@ decision, and the consequences we accepted — including the ones that hurt.
 | [0006](0006-cost-ladder-routing.md) | Cost-ladder routing |
 | [0007](0007-phase3-cloud-seams-scale-to-zero.md) | Phase 3: cloud seams, env-gated, scale-to-zero or not at all |
 | [0008](0008-openbao-for-secrets.md) | Secrets in a self-hosted OpenBao vault, behind a provider seam |
+| [0009](0009-remote-mcp-with-bearer-auth.md) | The MCP server goes remote: streamable HTTP, bearer auth, fail closed |
+| [0010](0010-fine-tuning-as-a-platform-capability.md) | Fine-tuning as a platform capability, behind the eval gate |
+| [0011](0011-speech-and-survey-loop.md) | Speech as a governed platform channel, and the survey loop |
+| [0012](0012-observability-lgtm-stack.md) | Observability: the Grafana LGTM stack, Alloy as collector |
+| [0013](0013-langchain-ecosystem.md) | The LangChain ecosystem: LangSmith as observatory, never as gate |
+| [0014](0014-inference-and-mlops.md) | Inference & MLOps: vLLM self-hosting, canary rollouts, a deliberately boring registry |
 
 The design these decisions add up to is written up as
 [RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),

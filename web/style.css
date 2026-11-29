@@ -100,3 +100,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .kb-list li:first-child { border-top: none; }
 .kb-list .kb-empty { color: #6b7280; font-style: italic; }
 .kb-list button { margin: 0; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
+
+/* Post-resolution survey (Chapter 3) */
+.survey { margin-top: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 0.85em; }
+.survey button { min-width: 28px; padding: 2px 6px; cursor: pointer; }
+.survey input { flex: 1 1 180px; }

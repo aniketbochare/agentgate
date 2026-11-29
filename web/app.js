@@ -2,15 +2,21 @@
 /* AgentGate console — vanilla JS, no build step.
  *
  * Talks to three API surfaces of the same backend:
- *   chat  -> POST /gateway/chat/stream   (SSE tokens + a done event)
+ *   chat  -> POST /gateway/chat/stream   (SSE tokens + a done event;
+ *            falls back to POST /gateway/chat when streaming itself
+ *            is unavailable — same completion, one response)
  *   rag   -> POST /rag/query             (grounded answer + sources)
  *   agent -> POST /agents/run            (LangGraph; may pause for a human)
  *            POST /agents/resume         (approve / decline the handoff)
  *
- * Voice in:  Web Speech API (SpeechRecognition) — free, in-browser.
- * Voice out: speechSynthesis by default; ElevenLabs when the user pastes
- *            their own key into Settings. The key never leaves the
- *            browser and is never written into this file or the page.
+ * Voice (Chapter 3): the platform's speech service first — when the
+ * server reports STT/TTS configured (GET /speech/status), the mic
+ * records via MediaRecorder and POSTs /speech/transcribe, and replies
+ * are synthesized via POST /speech/synthesize, so voice is tenant-
+ * scoped, guardrail-screened and cost-ledgered like everything else.
+ * When the server has no speech keys, the browser path below is the
+ * documented fallback: Web Speech API in, speechSynthesis (or a
+ * user-pasted ElevenLabs key, browser-side only) out.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -67,12 +73,46 @@ function setStats({ provider, model, cost, trace }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Server speech availability (Chapter 3)                              */
+/* ------------------------------------------------------------------ */
+const serverSpeech = { stt: false, tts: false };
+fetch(`${apiBase()}/speech/status`)
+  .then((r) => (r.ok ? r.json() : null))
+  .then((s) => {
+    if (!s) return;
+    serverSpeech.stt = !!(s.stt && s.stt.configured);
+    serverSpeech.tts = !!(s.tts && s.tts.configured);
+    if (serverSpeech.stt && navigator.mediaDevices && window.MediaRecorder) {
+      $("micBtn").disabled = false;
+      $("micBtn").title = "Voice input (server speech-to-text)";
+    }
+  })
+  .catch(() => { /* status is best-effort; browser fallback covers failure */ });
+
+async function speakViaServer(text) {
+  const resp = await fetch(`${apiBase()}/speech/synthesize`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tenant: tenant(), text }),
+  });
+  if (!resp.ok) throw new Error("speech service " + resp.status);
+  const blob = await resp.blob();
+  const audio = new Audio(URL.createObjectURL(blob));
+  audio.onended = () => unlight("tts");
+  await audio.play();
+}
+
+/* ------------------------------------------------------------------ */
 /* Speech out                                                          */
 /* ------------------------------------------------------------------ */
 async function speak(text) {
   if (!$("speakReplies").checked || !text) return;
   lightHold("tts");
   try {
+    if (serverSpeech.tts) {
+      await speakViaServer(text);
+      return;
+    }
     if ($("ttsEngine").value === "elevenlabs" && $("elevenKey").value.trim()) {
       const voice = $("elevenVoice").value.trim() || "21m00Tcm4TlvDq8ikWAM";
       const resp = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
@@ -127,9 +167,54 @@ if (!Recognition) {
   rec.onend = () => $("micBtn").classList.remove("listening");
   rec.onerror = () => $("micBtn").classList.remove("listening");
   $("micBtn").addEventListener("click", () => {
+    if (serverSpeech.stt && navigator.mediaDevices && window.MediaRecorder) {
+      recordViaServer();
+      return;
+    }
     $("micBtn").classList.add("listening");
     rec.start();
   });
+}
+
+/* Server STT: MediaRecorder capture -> POST /speech/transcribe.
+ * Click once to start, again to stop; the platform returns the
+ * (guardrail-screened) transcript and the composer submits it. Any
+ * failure leaves the typed-input path untouched. */
+let mediaRecorder = null;
+let mediaChunks = [];
+async function recordViaServer() {
+  if (mediaRecorder && mediaRecorder.state === "recording") {
+    mediaRecorder.stop();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaChunks = [];
+    mediaRecorder = new MediaRecorder(stream);
+    mediaRecorder.ondataavailable = (e) => mediaChunks.push(e.data);
+    mediaRecorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      $("micBtn").classList.remove("listening");
+      const blob = new Blob(mediaChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+      const form = new FormData();
+      form.append("tenant", tenant());
+      form.append("file", blob, "console-recording.webm");
+      try {
+        const resp = await fetch(`${apiBase()}/speech/transcribe`, { method: "POST", body: form });
+        if (!resp.ok) throw new Error("transcribe " + resp.status);
+        const data = await resp.json();
+        light("stt", 1200);
+        $("input").value = data.transcript;
+        $("composer").requestSubmit();
+      } catch (err) {
+        console.warn("Server STT failed; type instead, or check the speech service:", err);
+      }
+    };
+    mediaRecorder.start();
+    $("micBtn").classList.add("listening");
+  } catch (err) {
+    console.warn("Microphone unavailable:", err);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -138,6 +223,41 @@ if (!Recognition) {
 async function sendChat(text, view) {
   lightHold("guardrails");
   lightHold("gateway");
+  try {
+    await streamChat(text, view);
+  } catch (err) {
+    // Streaming is the preferred surface, not a requirement: an older
+    // browser without ReadableStream, a proxy that buffers SSE, or a
+    // dropped connection all land here, and the plain endpoint
+    // returns the same completion in one response. (An HTTP error
+    // from the stream endpoint itself — guardrail block, rate limit —
+    // is rendered by streamChat, not retried here: it would fail
+    // identically on the plain endpoint.)
+    console.warn("Streaming chat unavailable; falling back to /gateway/chat:", err);
+    await plainChat(text, view);
+  }
+}
+
+async function plainChat(text, view) {
+  const resp = await fetch(apiBase() + "/gateway/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tenant: tenant(), user_message: text, prompt_name: "support-assistant", prompt_variables: { product: "NimbusDesk" } }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  unlight("guardrails"); unlight("gateway");
+  if (!resp.ok) {
+    view.bubble.textContent = "⚠ " + (data.detail?.message || data.detail || resp.statusText);
+    return;
+  }
+  light("guardrails", 600);
+  view.bubble.textContent = data.text;
+  view.meta.textContent = `${data.provider} · ${data.model} · $${Number(data.cost_usd).toFixed(6)} · ${data.tokens_in}+${data.tokens_out} tokens`;
+  setStats({ provider: data.provider, model: data.model, cost: data.cost_usd, trace: data.trace_id });
+  await speak(data.text);
+}
+
+async function streamChat(text, view) {
   const resp = await fetch(apiBase() + "/gateway/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -148,6 +268,9 @@ async function sendChat(text, view) {
     unlight("guardrails"); unlight("gateway");
     view.bubble.textContent = "⚠ " + (err.detail?.message || err.detail || resp.statusText);
     return;
+  }
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    throw new Error("ReadableStream unavailable in this browser");
   }
   light("guardrails", 600);
   const reader = resp.body.getReader();
@@ -226,7 +349,46 @@ async function sendAgent(text, view) {
     pendingThread = data.thread_id;
     $("handoffBar").classList.remove("hidden");
   }
+  if (data.survey_offer) renderSurvey(view, data);
   await speak(data.answer);
+}
+
+/* Post-resolution survey (Chapter 3): rendered only when the API
+ * attaches an offer — which happens only for resolved conversations.
+ * One click rates; the optional text box answers the one open
+ * question. Submits to POST /surveys. */
+function renderSurvey(view, data) {
+  const box = document.createElement("div");
+  box.className = "survey";
+  const label = document.createElement("span");
+  label.textContent = data.survey_offer.csat.label;
+  box.appendChild(label);
+  data.survey_offer.csat.scale.forEach((n) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = String(n);
+    btn.addEventListener("click", async () => {
+      const feedback = box.querySelector("input").value;
+      await fetch(apiBase() + "/surveys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenant: tenant(),
+          conversation_id: data.thread_id || data.trace_id || "console",
+          csat: n,
+          feedback_text: feedback,
+          resolved_confirmed: true,
+        }),
+      }).catch(() => {});
+      box.textContent = "Thanks — feedback recorded.";
+    });
+    box.appendChild(btn);
+  });
+  const input = document.createElement("input");
+  input.type = "text";
+  input.placeholder = data.survey_offer.feedback.label;
+  box.appendChild(input);
+  view.bubble.appendChild(box);
 }
 
 async function resumeAgent(approved) {

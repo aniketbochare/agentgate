@@ -4,6 +4,11 @@ Everything is in-memory by design (see README trade-offs). The seams are
 the classes themselves — Gateway, PromptLibrary, the vector stores — so
 swapping in Redis/Postgres later touches construction, not call sites.
 
+Secrets wiring (ADR 0008): `build_state` calls
+`secrets.apply_secrets_overlay()` before constructing anything, so a
+configured OpenBao vault's values are already in the environment when
+the subsystems below read their keys. No vault → no change.
+
 Phase 2 wiring, all env-selected with offline fallbacks:
 
 - Vector store: see `selected_store_kind` — explicit `VECTOR_STORE`
@@ -23,6 +28,7 @@ from dataclasses import dataclass, field
 from .gateway import Gateway
 from .guardrails import GuardrailScreen
 from .prompts import PromptLibrary
+from .secrets import apply_secrets_overlay
 from .rag import RagService, VectorStore
 from .rag.embeddings import build_embedder
 from .rag.qdrant_store import COLLECTION, QdrantVectorStore
@@ -114,6 +120,12 @@ class State:
 
 
 def build_state() -> State:
+    # Secrets first (ADR 0008): when OPENBAO_ADDR is set, the vault's
+    # values overlay the environment *before* the gateway, providers
+    # or stores read a single key from it. With no vault configured
+    # this is a no-op, and an unreachable vault degrades to env values
+    # with a structured warning — it never fails startup.
+    apply_secrets_overlay()
     gateway = Gateway()
     guardrails = GuardrailScreen()
     prompts = PromptLibrary()

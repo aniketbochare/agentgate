@@ -1,0 +1,9 @@
+services:
+  agentgate:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # Optional — the platform runs fully offline without either key.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}

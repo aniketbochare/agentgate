@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentGate — Voice + Messaging Console</title>
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◈</span>
+    <div>
+      <h1>AgentGate</h1>
+      <p class="tagline">AgentGate resolves customer conversations with AI your compliance team can approve and your CFO can read — grounded in your knowledge base, routed across any model at the lowest safe cost, and handed to a human the moment it should be.</p>
+    </div>
+  </div>
+  <div class="controls">
+    <label>Tenant
+      <select id="tenant">
+        <option value="default">default</option>
+        <option value="acme">acme</option>
+        <option value="flaky">flaky (fallback demo)</option>
+        <option value="demo">demo</option>
+        <option value="globex">globex (Grok-first, with keys)</option>
+        <option value="open-weight">open-weight (Groq only, with keys)</option>
+      </select>
+    </label>
+    <label>Mode
+      <select id="mode">
+        <option value="chat">Chat — gateway (streaming)</option>
+        <option value="rag">Ask the docs — RAG</option>
+        <option value="agent">Agent task — LangGraph</option>
+      </select>
+    </label>
+    <button id="settingsBtn" class="ghost" type="button">⚙ Settings</button>
+  </div>
+</header>
+
+<section id="settings" class="settings hidden">
+  <label>API base URL
+    <input id="apiBase" type="text" placeholder="(same origin) — e.g. https://api.example.com when hosted split on Vercel">
+  </label>
+  <label>TTS engine
+    <select id="ttsEngine">
+      <option value="browser">Browser voice (speechSynthesis)</option>
+      <option value="elevenlabs">ElevenLabs</option>
+    </select>
+  </label>
+  <label>ElevenLabs API key
+    <input id="elevenKey" type="password" placeholder="Only used from your browser; never stored server-side" autocomplete="off">
+  </label>
+  <label>ElevenLabs voice ID
+    <input id="elevenVoice" type="text" value="21m00Tcm4TlvDq8ikWAM">
+  </label>
+  <label class="check"><input id="speakReplies" type="checkbox" checked> Speak replies aloud</label>
+</section>
+
+<main class="layout">
+  <section class="chat-card">
+    <div id="messages" class="messages" aria-live="polite"></div>
+    <div id="handoffBar" class="handoff hidden">
+      <span>⏸ This conversation needs a human decision.</span>
+      <button id="approveBtn" type="button">Approve</button>
+      <button id="declineBtn" type="button" class="ghost">Decline</button>
+    </div>
+    <form id="composer" class="composer">
+      <button id="micBtn" class="mic" type="button" title="Voice input (Web Speech API)">🎙</button>
+      <input id="input" type="text" placeholder="Type a message, or tap the mic and talk…" autocomplete="off">
+      <button id="sendBtn" type="submit">Send</button>
+    </form>
+    <p class="hint">Try: “How long do I have to get a refund?” in RAG mode · “What is 12 * 8 + 4?” in Agent mode ·
+      “I am furious, cancel my account” in Agent mode for the human handoff · tenant <b>flaky</b> in Chat mode to watch fallback.</p>
+  </section>
+
+  <aside class="pipeline-card">
+    <h2>Voice flow</h2>
+    <ol id="pipeline" class="pipeline">
+      <li data-stage="stt"><span class="dot"></span><div><b>STT</b><small>Web Speech API — your voice to text</small></div></li>
+      <li data-stage="guardrails"><span class="dot"></span><div><b>Guardrails</b><small>injection / PII screen before anything runs</small></div></li>
+      <li data-stage="gateway"><span class="dot"></span><div><b>LLM Gateway</b><small>routing · fallback · breaker · cost ledger</small></div></li>
+      <li data-stage="rag"><span class="dot"></span><div><b>RAG / Agent</b><small>grounded retrieval or LangGraph tools</small></div></li>
+      <li data-stage="tts"><span class="dot"></span><div><b>TTS</b><small>browser voice or ElevenLabs</small></div></li>
+    </ol>
+    <div class="stats-box">
+      <h3>Last reply</h3>
+      <dl>
+        <dt>Provider</dt><dd id="statProvider">—</dd>
+        <dt>Model</dt><dd id="statModel">—</dd>
+        <dt>Cost</dt><dd id="statCost">—</dd>
+        <dt>Trace</dt><dd id="statTrace">—</dd>
+      </dl>
+    </div>
+
+    <div class="kb-box">
+      <h3>Knowledge base</h3>
+      <p class="hint">Inject your own article into this tenant's vector
+        store, then ask about it in <b>RAG</b> mode — answers cite it as
+        <code>[kb-…]</code>, exactly like the sample docs.</p>
+      <label>Title <input id="kbTitle" type="text" placeholder="e.g. Refund policy" /></label>
+      <label>Text <textarea id="kbText" rows="5" placeholder="Paste or type the article body…"></textarea></label>
+      <label>…or load a .md / .txt file <input id="kbFile" type="file" accept=".md,.txt,text/markdown,text/plain" /></label>
+      <button id="kbAdd" type="button">Add article</button>
+      <ul id="kbList" class="kb-list"></ul>
+    </div>
+  </aside>
+</main>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

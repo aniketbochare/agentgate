@@ -136,6 +136,8 @@ All providers sit behind the one gateway interface (`complete` / `stream_complet
 | **OpenAI** | `gpt-4o-mini` | `OPENAI_API_KEY` | native SSE | |
 | **Mock** | `mock-1` | — | word-by-word | Deterministic, offline; `mock-unstable` fails on demand for fallback demos |
 | **LiteLLM** (transport) | any model string, e.g. `openai/gpt-5-mini` | the upstream model's own key | native (via LiteLLM) | One class, 100+ models; see "Any LLM per tenant" below |
+| **Vertex AI** (via LiteLLM) | `vertex_ai/gemini-3.8-flash` | ADC — `GOOGLE_CLOUD_PROJECT` | native (via LiteLLM) | The Gemini model served from Google Cloud instead of the Gemini API: same route shape, different prefix (Phase 3) |
+| **Ollama** (via LiteLLM) | `ollama/llama3.1` (override: `AGENTGATE_OLLAMA_MODEL`) | — (`OLLAMA_HOST`) | native (via LiteLLM) | Open-weight models on the operator's own machine — the any-model claim extends to a laptop; no key, no cloud, no metered cost (Phase 3) |
 
 **Routing preference** (when keys are present): the native chain runs **Gemini → Claude → Grok → OpenAI → mock** on the `*` default route; the pinned tenants `gemini-live` / `claude-live` / `grok-live` each force one provider, which is how you demo routing itself — same question, three tenants, three lines in the cost ledger. Add `GROQ_API_KEY` and the whole platform gains a free first rung: the default route and the `acme` demo tenant become a **cost ladder** — Groq (free, open-weight) → Gemini (credits) → Claude → Grok (premium pay-as-you-go) → mock — and the `open-weight` tenant routes Groq-only, to prove a tenant can run at $0.
 
@@ -150,12 +152,16 @@ One provider class, `LiteLLMProvider` (`app/gateway/providers.py`), speaks [Lite
 | `globex` | `xai/grok-4` | `gemini/gemini-3.8-flash` → mock |
 | `initech` | `anthropic/claude-haiku-4-5` | mock |
 | `open-weight` | `groq/openai/gpt-oss-120b` — free | `groq/openai/gpt-oss-20b` → mock |
+| `vertex` (with `GOOGLE_CLOUD_PROJECT`) | `vertex_ai/gemini-3.8-flash` | mock |
+| `offline-local` (with `OLLAMA_HOST`) | `ollama/llama3.1` — local | mock |
 
 **Rationale (the layering rule).** LiteLLM is used purely as a *transport beneath* the router — deliberately **not** as the routing layer. Its internal Router/fallback configuration goes unused, because AgentGate already owns that policy: guardrails, rate limiting, the response cache, circuit breakers and the cost ledger all sit in front of every hop, whichever transport carries it, and there must be exactly one policy layer — ours — so behaviour is uniform across native and LiteLLM hops and testable offline with the transport faked. LiteLLM's contribution is breadth (100+ providers behind one call shape) and its own usage/cost reporting, which the provider folds into the same `Completion` contract — preferring `litellm.completion_cost` when available, else the local estimated price table — so LiteLLM traffic lands in the same ledger, breaker and stats as everything else.
 
 ### Vector store: Qdrant or in-memory
 
 `app/rag/qdrant_store.py` implements the same store contract as the in-memory store. Set `QDRANT_URL` and ingestion/retrieval run on Qdrant — local Docker (`docker compose up qdrant`, `QDRANT_URL=http://localhost:6333`) or Qdrant Cloud (`QDRANT_URL=https://<cluster>.cloud.qdrant.io:6333` + `QDRANT_API_KEY`). Embeddings follow the same env logic: Gemini embeddings (`gemini-embedding-001`, 768-dim) when a Gemini key is set, the deterministic hashing embedder otherwise.
+
+Phase 3 adds a third implementation behind the same contract: **Vertex AI Vector Search** (`app/rag/vertex_store.py`), selected when `VERTEX_INDEX_ENDPOINT` is set, with tenant isolation carried by datapoint restricts instead of per-tenant collections. Its trade-offs are named in the module, not hidden: chunk text is process-local in this seam (Vertex returns ids and distances, not payloads — production joins text from Firestore/BigQuery), and a deployed index endpoint bills ≈ $0.30/hr for as long as it exists, which is why it is created manually for bounded experiments and never by the Terraform (see [Deployment & cost](#deployment--cost)).
 
 ### RAG on LangChain — through the gateway, not around it
 
@@ -242,7 +248,7 @@ Every concept below is implemented for real (not stubbed), in the file listed, w
 | **Vector database (Qdrant)** — a second store implementation behind the Phase 1 store contract: chunk → embed → upsert with payload, `query_points` for retrieval, deterministic point ids so re-ingestion overwrites | `app/rag/qdrant_store.py`; selected by `QDRANT_URL` in `app/state.py` via `build_vector_store()` | Qdrant Cloud or a sharded self-hosted cluster; hybrid (dense + sparse) search and payload-filtered tenancy |
 | **LLM tracing (Langfuse)** — env-gated callback handler on LangChain/LangGraph runs plus spans around gateway calls; unset means zero tracing and zero errors | `app/observability.py` (`get_langfuse_callback`, `trace_span`, `langchain_config`); span wrap in `Gateway.chat` | Self-hosted Langfuse at scale, or LangSmith at the same callback seam; trace-based evals feeding the golden set |
 | **LiteLLM transport** — one provider class carrying LiteLLM model strings (`gemini/…`, `anthropic/…`, `xai/…`, `openai/…`), so a tenant route can name any of 100+ models; used as transport only — AgentGate's router keeps policy, LiteLLM's own Router stays unused | `LiteLLMProvider` in `app/gateway/providers.py`; example tenants `acme` / `globex` / `initech` installed in `app/gateway/router.py` | A LiteLLM proxy deployment for centralised key management — the provider's call shape doesn't change |
-| **Guardrails** — input screen before the gateway call: prompt-injection patterns (ignore-previous-instructions, system-prompt extraction, role override) block with HTTP 400 + the rule id (offending content is never echoed); SSN / credit-card shapes are redacted and the request proceeds; an input-length budget blocks context-stuffing | `app/guardrails/screen.py`, enforced in `app/api.py`; hit counters in `/gateway/stats` | Model-based classifiers under the regex layer (regex is trivially evadable), output screening, per-tenant policy packs, human review queues |
+| **Guardrails** — input screen before the gateway call: prompt-injection patterns (ignore-previous-instructions, system-prompt extraction, role override) block with HTTP 400 + the rule id (offending content is never echoed); SSN / credit-card shapes are redacted and the request proceeds; an input-length budget blocks context-stuffing | `app/guardrails/screen.py`, enforced in `app/api.py`; hit counters in `/gateway/stats` | The Presidio PII engine already ships as an option (`GUARDRAILS_PII=presidio`, optional extra — detections block as `PII_PRESIDIO.*`, with a logged fallback to rules); still roadmap: model-based classifiers under the regex layer (regex is trivially evadable), output screening, per-tenant policy packs, human review queues |
 | **Observability / trace propagation** — every request gets a trace id (caller's `X-Trace-Id` honoured, else a fresh uuid), returned on the response header and embedded in gateway/RAG/agent response bodies; every gateway call emits one JSON-lines log record (trace id, tenant, provider, model, tokens, cost, latency, cache hit, breaker state); Langfuse spans/callbacks layer on top when configured (see below) | `app/observability.py`; middleware in `app/main.py`; log calls in `app/gateway/router.py` | OpenTelemetry: spans instead of log fields, context propagated into provider calls, logs/traces exported to a collector — this module is the seam where it plugs in |
 | **Prompt versioning & experiments** — immutable versions, activate/rollback, deterministic hash-split experiments | `app/prompts/store.py` | Approval workflows and scheduled activations; the data model doesn't change |
 | **Eval gate** — golden set scored on faithfulness / relevance / context precision + a judge interface; CI fails below thresholds | `app/evals/` | A real judge model with periodic human calibration of the judge itself |
@@ -294,19 +300,82 @@ For the Phase 2 surface, use the console (walkthrough in the "Real bot platform"
 ## Testing and the eval gate
 
 ```bash
-python -m pytest -q        # 123 tests: routing/fallback, ledger math, prompt
-                           # versioning/rollback/experiment determinism, RAG
-                           # ranking, agent loop + handoff, scoring, HTTP API,
-                           # circuit breaker, rate limiter, cache, streaming,
-                           # guardrails, trace propagation — plus Phase 2:
-                           # real-provider parsing (HTTP faked), Qdrant store
-                           # (in-memory client), LangChain chain, LangGraph
-                           # interrupt/resume, Langfuse gating, console serving
+python -m pytest -q        # 154 tests (+1 SDK-dependent skip): routing/fallback,
+                           # ledger math, prompt versioning/rollback/experiment
+                           # determinism, RAG ranking, agent loop + handoff,
+                           # scoring, HTTP API, circuit breaker, rate limiter,
+                           # cache, streaming, guardrails, trace propagation —
+                           # plus Phase 2: real-provider parsing (HTTP faked),
+                           # Qdrant store (in-memory client), LangChain chain,
+                           # LangGraph interrupt/resume, Langfuse gating,
+                           # console serving — plus Phase 3: Vertex route +
+                           # store (fake client), ledger sinks (JSONL /
+                           # BigQuery fake), Pub/Sub events (fake publisher),
+                           # Ollama route, Presidio engine (fake analyzer +
+                           # not-installed fallback), MCP handlers
 python -m app.evals.run    # prints the scorecard; exit 1 if any metric is
                            # below app/evals/thresholds.json
 ```
 
 Both run in CI (GitHub Actions and GitLab CI are included). The eval gate is the interesting half: unit tests prove the code does what it says; the eval gate proves the *system* still answers well after a prompt or retrieval change.
+
+## Deployment & cost
+
+Phase 3 adds the deployment story, designed under one hard constraint: **total project cost under $100, as a demo that is cheap to leave lying around.** The mechanism is not frugality in the small — it is refusing every always-on shape. Nothing in the stack bills by the hour: the service scales to zero, the warehouse and event bus are free-tier at demo volume, and the one GCP component that bills for existing (a Vertex AI Vector Search endpoint, ≈ $0.30/hr) is deliberately not provisioned by the automation. The full design record — cost model with assumptions, WIF setup, trade-offs with their costs, failure modes — is [`docs/deployment.md`](docs/deployment.md); the Terraform is [`infra/`](infra/).
+
+```mermaid
+flowchart LR
+    Dev([Developer]) -->|push / PR| CI[CI — GitHub Actions<br/>pytest · eval gate · docker build]
+    Dev -->|manual dispatch +<br/>environment approval| DEP[Deploy workflow<br/>workflow_dispatch only]
+    DEP -->|WIF — no key files| AR[(Artifact Registry<br/>agentgate images)]
+    DEP --> CR[Cloud Run — agentgate<br/>min 0 · max 2 · 512Mi]
+    AR -->|image| CR
+    CR -->|BIGQUERY_DATASET| BQ[(BigQuery<br/>agentgate_demo.ledger_entries)]
+    CR -->|PUBSUB_TOPIC| PS[Pub/Sub<br/>conversation-events]
+    CR -.->|vertex_ai/ route, ADC| VX[Vertex AI<br/>Gemini serving]
+    CR -.->|VERTEX_* env, manual only| VS[Vertex Vector Search<br/>NOT in Terraform]
+    TF[Terraform — infra/<br/>one-time apply] -.->|provisions| AR
+    TF -.-> BQ
+    TF -.-> PS
+    TF -.-> CR
+```
+
+**The pipeline is a gate, not a conveyor.** CI (`.github/workflows/ci.yml`) runs pytest, then the eval gate as a *required* step, then a production image build, on every push to main and every PR — a quality regression fails the build exactly like a failing test. Deployment (`.github/workflows/deploy.yml`) has no automatic trigger at all: a human dispatches it, a second human control (the `production` GitHub Environment) approves it, and authentication is Workload Identity Federation — short-lived tokens scoped to this repository, no service-account key files anywhere.
+
+**Running cost at demo volume** (≈100 chat turns/day in active weeks, idle otherwise; assumptions and per-line reasoning in `docs/deployment.md` §2):
+
+| Component | Expected cost |
+|---|---|
+| Cloud Run (min 0 / max 2 / 512Mi) | $0 — idle is scaled to zero; traffic sits ~3 orders of magnitude under the free tier |
+| BigQuery ledger sink (batched) | $0 — ≈1 MB/mo against 10 GB storage + 1 TB query free tiers |
+| Pub/Sub events | $0 — first 10 GB/mo free; events are ~1 KB |
+| Artifact Registry | $0 under 0.5 GB |
+| Secret Manager (4 provider keys) | ≈ $0.25/mo |
+| Vertex Gemini calls (active demo use) | ≤ $1.50/mo at the assumed volume |
+| **Total** | **$0 idle; < $5 in an active demo month**, under a $50 budget alert set at half the ceiling |
+
+**The cloud seams are env-gated and off by default** — and their dependencies live in `requirements-optional.txt`, never in core requirements, so the deployed image and CI stay lean (ADR 0007):
+
+| Env var | Seam that lights up | Extra required |
+|---|---|---|
+| `GOOGLE_CLOUD_PROJECT` | `vertex` tenant route (`vertex_ai/…` via LiteLLM, ADC auth) | none beyond LiteLLM (core) |
+| `VERTEX_INDEX_ENDPOINT` (+ `VERTEX_INDEX_ID`, `VERTEX_DEPLOYED_INDEX_ID`) | Vertex AI Vector Search store, tenant isolation via datapoint restricts | `google-cloud-aiplatform` |
+| `BIGQUERY_DATASET` | Cost ledger mirrors to BigQuery, batched at 50 rows | `google-cloud-bigquery` |
+| `LEDGER_JSONL_PATH` | Cost ledger mirrors to a local JSONL file | none |
+| `PUBSUB_TOPIC` | `conversation.completed` event per finished turn | `google-cloud-pubsub` |
+| `GUARDRAILS_PII=presidio` | Presidio PII engine in the guardrail screen (blocks as `PII_PRESIDIO.*`; loud fallback to rules when unavailable) | `presidio-analyzer` + spaCy model |
+| `OLLAMA_HOST` | `offline-local` tenant on a local Ollama server | a running Ollama |
+
+The platform also ships an **MCP server** (`mcp/`): `gateway_chat`, `rag_query`, `kb_add_article` and `kb_list_articles` over stdio for Claude Code / Claude Desktop and other MCP clients, calling the same service layer as the HTTP API — guardrails included. Its SDK is likewise an optional extra; see [`mcp/README.md`](mcp/README.md).
+
+**Deploy, once a GCP project exists** (one-time setup — Terraform apply, WIF, budget alert — is §3 of `docs/deployment.md`):
+
+```bash
+# Actions -> deploy -> Run workflow (inputs: gcp_project, region) -> approve "production"
+# …or the equivalent local fallback:
+gcloud run deploy agentgate --source . --project <PROJECT_ID> --region us-central1 \
+  --allow-unauthenticated --min-instances 0 --max-instances 2 --memory 512Mi
+```
 
 ## Project layout
 
@@ -317,32 +386,43 @@ app/
   api.py           thin HTTP layer over the subsystems
   state.py         construction + seeded prompts + env-selected wiring
   observability.py trace ids + JSON-lines logging + Langfuse hooks
+  events.py        conversation.completed publisher seam (NullPublisher
+                   default, Pub/Sub when PUBSUB_TOPIC is set)
   gateway/         providers (mock/Gemini/Anthropic/xAI/OpenAI/LiteLLM),
                    router,
                    ledger, models (+ estimated price table), breaker
                    (circuit breaker), limiter (token buckets),
-                   cache (response cache)
-  guardrails/      input screen: injection block, PII redact, length budget
+                   cache (response cache), sinks.py (ledger persistence:
+                   JSONL / BigQuery, env-selected)
+  guardrails/      input screen: injection block, PII redact (rules or
+                   Presidio engine), length budget
   prompts/         versioned prompt library: experiments, rollback, render
   rag/             embeddings (hashing + Gemini), chunking, vector stores
-                   (in-memory + qdrant_store.py), grounded answering,
+                   (in-memory + qdrant_store.py + vertex_store.py),
+                   grounded answering,
                    chain.py (LangChain: GatewayChatModel + retriever)
   agents/          graph.py (LangGraph runtime, interrupt handoff),
                    runtime.py (hand-rolled reference runtime), tools
   evals/           golden.jsonl, thresholds.json, scoring, run.py (CI gate)
 web/               voice + messaging console (index.html, app.js,
                    style.css, vercel.json) — no build step
+mcp/               MCP server (handlers + stdio wiring) — optional extra
+infra/             Terraform for the GCP demo deployment (ADR 0007)
 data/sample_docs/  five fictional NimbusDesk policy docs for the demo/evals
-tests/             pytest suite (123 tests)
+tests/             pytest suite (see Testing above for the count)
 demo.py / demo.sh  end-to-end offline demo against the real server
-Dockerfile, docker-compose.yml (app + Qdrant), .github/workflows/ci.yml,
-.gitlab-ci.yml
+Dockerfile, docker-compose.yml (app + Qdrant, optional Langfuse profile),
+.github/workflows/ (ci.yml + deploy.yml), .gitlab-ci.yml
+requirements.txt (core) · requirements-optional.txt (Phase 3 extras)
 ```
 
 ## Project docs
 
 - [`docs/rfcs/0001-agentgate-platform-design.md`](docs/rfcs/0001-agentgate-platform-design.md) — the platform design RFC: motivation, goals/non-goals, component and data-model diagrams, the eval gate, deployment shapes, risks and rollout
-- [`docs/adr/`](docs/adr/) — architecture decision records: why the gateway is hand-built, why LiteLLM is transport-only, LangGraph for handoffs, Qdrant, rule-based guardrails, cost-ladder routing
+- [`docs/adr/`](docs/adr/) — architecture decision records: why the gateway is hand-built, why LiteLLM is transport-only, LangGraph for handoffs, Qdrant, rule-based guardrails, cost-ladder routing, Phase 3 cloud seams
+- [`docs/deployment.md`](docs/deployment.md) — the deployment design record: cost model under the sub-$100 ceiling, Workload Identity Federation setup, the deploy runbook, trade-offs and failure modes
+- [`infra/`](infra/) — Terraform for the demo deployment, with its own apply/teardown runbook
+- [`mcp/README.md`](mcp/README.md) — the MCP server: tools, host configuration for Claude Code / Claude Desktop, design notes
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — dev setup, make targets, test/eval expectations, the invariants
 - [`CHANGELOG.md`](CHANGELOG.md) — what shipped, by release
 - [`SECURITY.md`](SECURITY.md) — how to report, and what is demo-grade vs production-grade here

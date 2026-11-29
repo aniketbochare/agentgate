@@ -1,20 +1,43 @@
 name: ci
 
+# Every push to main and every pull request must pass three gates, in
+# order: unit tests, the eval gate, and a production image build. The
+# eval gate is a required step, not an advisory one — a prompt, retrieval
+# or routing change that regresses answer quality fails this workflow
+# exactly like a failing test (see app/evals/run.py; thresholds live in
+# app/evals/thresholds.json and are not lowered to make a red run pass).
+
 on:
   push:
+    branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  test-and-eval:
+  test-eval-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Install dependencies
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies (core only — optional extras stay out of CI)
         run: pip install -r requirements.txt
+
       - name: Unit tests
         run: python -m pytest -q
-      - name: Eval gate (fails the build if quality regresses)
+
+      - name: Eval gate (required — fails the build on a quality regression)
         run: python -m app.evals.run
+
+      - name: Build production image (build only, nothing is pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: agentgate:ci

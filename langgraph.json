@@ -1,0 +1,1 @@
+{"$schema":"https://raw.githubusercontent.com/langchain-ai/langgraph/main/libs/cli/langgraph.schema.json","dependencies":["."],"env":".env","graphs":{"agentgate_agent":"./app/agents/studio.py:graph"}}

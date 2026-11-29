@@ -213,7 +213,7 @@ class RagChainService:
         chain = _prompt_template_for(self.prompts, tenant) | model | StrOutputParser()
         answer = chain.invoke(
             {"context": context, "question": question},
-            config=langchain_config(trace_id),
+            config=langchain_config(trace_id, tenant),
         )
         completion = model.last_completion
 

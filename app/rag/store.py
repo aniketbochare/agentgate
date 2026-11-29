@@ -10,12 +10,39 @@ CHUNK_SIZE = 500
 CHUNK_OVERLAP = 100
 
 
+def _langchain_split(text: str, size: int, overlap: int) -> list[str] | None:
+    """Chunk with LangChain's RecursiveCharacterTextSplitter when the
+    (optional) langchain-text-splitters package is installed — the
+    ecosystem's standard splitter, separator-aware (paragraphs, then
+    sentences, then words). None when it is absent: the core install
+    carries no LangChain (ADR 0007's quarantine), and chunking must
+    work there too."""
+    try:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+    except ImportError:
+        return None
+    splitter = RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=overlap)
+    return [piece for piece in splitter.split_text(text) if piece.strip()]
+
+
 def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
-    """Split text into ~`size`-char chunks with `overlap`, preferring sentence
-    boundaries so chunks stay readable (and citable)."""
+    """Split text into ~`size`-char chunks with `overlap`, preferring
+    sentence boundaries so chunks stay readable (and citable).
+
+    Implementation: LangChain's RecursiveCharacterTextSplitter when
+    available (see above); otherwise the hand-rolled splitter below,
+    which follows the same contract (whitespace-normalized input,
+    sentence-aware boundaries, word-boundary starts). The contract —
+    not the library — is what ingestion and the eval harness depend
+    on, and the tests pin the contract."""
     text = " ".join(text.split())
+    if not text:
+        return []
+    pieces = _langchain_split(text, size, overlap)
+    if pieces is not None:
+        return pieces
     if len(text) <= size:
-        return [text] if text else []
+        return [text]
     chunks: list[str] = []
     start = 0
     while start < len(text):
@@ -91,7 +118,7 @@ class RagService:
     point at chunks that were actually retrieved.
     """
 
-    def __init__(self, store: VectorStore, gateway: Gateway, store_factory=None):
+    def __init__(self, store: VectorStore, gateway: Gateway, store_factory=None, metrics=None):
         self.store = store
         self.gateway = gateway
         # Optional per-tenant store resolution (used by app.state so each
@@ -99,12 +126,24 @@ class RagService:
         # tenant shares the one store — the Phase 1 behaviour, which the
         # unit tests and eval harness rely on.
         self.store_factory = store_factory
+        # Metrics (Chapter 4): vector-search latency, recorded when a
+        # registry is supplied (app.state supplies the process-wide one).
+        self.metrics = metrics
 
     def store_for(self, tenant: str):
         return self.store_factory(tenant) if self.store_factory is not None else self.store
 
     def query(self, tenant: str, question: str, k: int = 4, trace_id: str | None = None) -> dict:
+        import time as _time
+
+        _started = _time.perf_counter()
         hits = self.store_for(tenant).search(question, k=k)
+        if self.metrics is not None:
+            self.metrics.observe(
+                "agentgate_vector_search_latency_seconds",
+                {"tenant": tenant},
+                _time.perf_counter() - _started,
+            )
         context = "\n\n".join(f"[{h.chunk.doc_id}] {h.chunk.text}" for h in hits)
         messages = [
             Message(

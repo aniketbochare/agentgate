@@ -21,9 +21,12 @@ Graph shape:
   (approval queues, agent supervision consoles) rather than a status
   string the caller is trusted to honour.
 
-The checkpointer here is LangGraph's in-memory saver — right for a demo
-and for tests; a deployment swaps in the Postgres/Redis checkpointer so
-paused agents survive restarts, with no graph changes.
+The checkpointer is selectable (Chapter 5): LangGraph's in-memory
+saver by default — right for a demo and for tests — or a SQLite saver
+(`LANGGRAPH_CHECKPOINTER=sqlite`, optional extra) so paused agents
+survive process restarts on one box; a multi-replica deployment swaps
+in the Postgres checkpointer, with no graph changes either way.
+`build_checkpointer` below is the whole selection seam.
 
 This module imports langgraph at top level on purpose: `app.state`
 imports it inside a try/except ImportError and falls back to the
@@ -31,6 +34,7 @@ hand-rolled runtime when LangGraph is not installed.
 """
 from __future__ import annotations
 
+import os
 import uuid
 from typing import TypedDict
 
@@ -38,10 +42,45 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from ..observability import langchain_config
+from ..observability import langchain_config, log_event
 from ..rag import RagService
 from .runtime import AgentRuntime
 from .tools import build_tools
+
+
+def build_checkpointer(env: dict | None = None):
+    """The checkpoint backend for agent threads.
+
+    - default / `memory`: MemorySaver — thread state in-process.
+    - `sqlite`: SqliteSaver on a local file (LANGGRAPH_CHECKPOINT_PATH,
+      default data/langgraph-checkpoints.sqlite) — thread state that
+      survives restarts, including a paused human handoff. Needs the
+      langgraph-checkpoint-sqlite optional extra; without it, the
+      selection fails soft to memory and logs why, because an agent
+      runtime that refuses to start over a checkpoint store is worse
+      than one that says its threads are ephemeral today.
+    """
+    env = os.environ if env is None else env
+    kind = (env.get("LANGGRAPH_CHECKPOINTER") or "memory").strip().lower()
+    if kind == "sqlite":
+        try:
+            import sqlite3
+            from pathlib import Path
+
+            from langgraph.checkpoint.sqlite import SqliteSaver
+
+            path = (env.get("LANGGRAPH_CHECKPOINT_PATH") or "data/langgraph-checkpoints.sqlite").strip()
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            return SqliteSaver(sqlite3.connect(path, check_same_thread=False))
+        except ImportError:
+            log_event(
+                "langgraph_checkpointer_fallback",
+                level="warning",
+                detail="LANGGRAPH_CHECKPOINTER=sqlite but langgraph-checkpoint-sqlite is not "
+                "installed; falling back to the in-memory checkpointer (threads will not "
+                "survive a restart). Install the optional extras to enable it.",
+            )
+    return MemorySaver()
 
 
 class GraphResumeError(RuntimeError):
@@ -61,7 +100,7 @@ class AgentState(TypedDict, total=False):
 
 
 class GraphAgentRunner:
-    def __init__(self, rag: RagService, max_steps: int = 5):
+    def __init__(self, rag: RagService, max_steps: int = 5, checkpointer=None):
         self.rag = rag
         self.max_steps = max_steps
         # The planner is policy, not runtime: reuse it verbatim so the
@@ -80,7 +119,7 @@ class GraphAgentRunner:
         builder.add_edge("execute", "finalize")
         builder.add_edge("handoff", "finalize")
         builder.add_edge("finalize", END)
-        self.graph = builder.compile(checkpointer=MemorySaver())
+        self.graph = builder.compile(checkpointer=checkpointer if checkpointer is not None else build_checkpointer())
 
     # -- nodes ---------------------------------------------------------------
     def _plan_node(self, state: AgentState) -> dict:
@@ -153,8 +192,8 @@ class GraphAgentRunner:
         return {"status": "completed", "answer": answer}
 
     # -- public API ------------------------------------------------------------
-    def _config(self, thread_id: str, trace_id: str | None) -> dict:
-        config = langchain_config(trace_id)
+    def _config(self, thread_id: str, trace_id: str | None, tenant: str | None = None) -> dict:
+        config = langchain_config(trace_id, tenant)
         config["configurable"] = {"thread_id": thread_id}
         return config
 
@@ -167,7 +206,7 @@ class GraphAgentRunner:
         trace_id: str | None = None,
     ) -> dict:
         thread_id = thread_id or uuid.uuid4().hex
-        result = self.graph.invoke({"task": task, "tenant": tenant}, self._config(thread_id, trace_id))
+        result = self.graph.invoke({"task": task, "tenant": tenant}, self._config(thread_id, trace_id, tenant))
         return self._to_response(result, thread_id)
 
     def resume(self, thread_id: str, approved: bool, *, trace_id: str | None = None) -> dict:

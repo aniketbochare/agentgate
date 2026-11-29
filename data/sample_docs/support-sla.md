@@ -1,0 +1,3 @@
+# NimbusDesk Support Hours and SLA
+
+NimbusDesk support is available 24 hours a day, 5 days a week on the Starter and Growth plans, and 24 hours a day, 7 days a week on the Enterprise plan. The Enterprise plan carries a 99.9 percent uptime SLA, measured monthly, excluding scheduled maintenance announced at least 72 hours in advance. If uptime falls below 99.9 percent in a month, Enterprise customers receive a service credit of 10 percent of that month's bill for every 0.1 percent below the target, up to 50 percent. Critical incidents, defined as the service being unavailable for all users, have a first response time target of 30 minutes on the Enterprise plan and 4 hours on other plans. Status updates during incidents are posted on the public status page every hour.

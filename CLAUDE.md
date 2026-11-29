@@ -49,6 +49,12 @@ app/
   secrets/     provider seam (env default, OpenBao overlay — ADR 0008)
   auth.py      AGENTGATE_API_KEY dependencies: require_admin_key (open
                demo default), require_promotion_key (fails closed)
+  tenancy.py   tenant identity (ADR 0015): principal resolution
+               (admin / tenant / anonymous) + authorize_tenant — the
+               ONE policy function every tenant-scoped endpoint goes
+               through via api.enforce_tenant; enforcement is active
+               iff AGENTGATE_TENANT_KEYS is set; cross-tenant denial
+               is 404 (non-disclosure), never 403
   guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
   events.py    conversation.completed publisher seam (NullPublisher default)
   gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)

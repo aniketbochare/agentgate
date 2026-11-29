@@ -25,14 +25,15 @@ are teaching implementations. Concretely:
   `Authorization: Bearer <key>`, compared in constant time
   (`hmac.compare_digest`). Read-only GETs and the conversational
   endpoints (chat, RAG query, agent run/resume, prompt render) stay
-  **open by design**: they are the demo surface, and this file is
-  where that choice is stated rather than implied. With no key
-  configured, mutating endpoints run open too — the offline-demo
-  default — and startup logs an `api_auth_not_configured` warning
-  saying exactly that. **Do not expose an instance beyond a trusted
-  network without setting the key.** There are no per-tenant keys and
-  no user accounts; the key is a single shared admin credential, not
-  an authorization system.
+  **open by design** in demo mode: they are the demo surface, and
+  this file is where that choice is stated rather than implied.
+  With no key configured, mutating endpoints run open too — the
+  offline-demo default — and startup logs an
+  `api_auth_not_configured` warning saying exactly that. **Do not
+  expose an instance beyond a trusted network without setting the
+  key.** The admin key is a single shared operator credential, not
+  an authorization system; per-tenant credentials are the separate
+  layer described next (ADR 0015), and there are no user accounts.
 - **Promotion fails closed — and so does the canary (ADR 0014).**
   Promoting a fine-tuned model to a served route is the one
   privileged, hard-to-reverse action, and it is *not* part of the
@@ -64,6 +65,27 @@ are teaching implementations. Concretely:
   raises on any cross-tenant read, evaluation or promotion attempt
   (the API maps that to 404 rather than confirming another tenant's
   model exists). Tests prove both directions.
+- **Tenant identity is a credential layer, on when configured
+  (ADR 0015).** Structural isolation alone meant the tenant on a
+  request was *asserted*: any caller could name any tenant and be
+  served its prompts, knowledge base and agent. Setting
+  `AGENTGATE_TENANT_KEYS` (`tenant=key` pairs, secrets seam,
+  constant-time comparison) binds a credential to one tenant, and
+  from then on every tenant-scoped endpoint enforces the binding:
+  a tenant principal naming another tenant gets 404 (the
+  non-disclosure response — existence is tenant data), anonymous
+  callers get 401, cross-tenant aggregates (`/gateway/stats`, the
+  prompt list, the canary list) are filtered to the caller's own
+  rows, agent threads refuse cross-tenant resume and thread-id
+  squatting in the runtime itself, and an MCP server can be bound
+  to one tenant via `AGENTGATE_MCP_TENANT`. **With no tenant keys
+  configured, none of this is active**: the demo posture above
+  applies and the tenant is a routing label, not a security
+  boundary — startup logs which posture the process is in. A
+  tenant's key *is* that tenant: there are no scopes within a
+  tenant and no rotation machinery, and writes (prompts, KB,
+  registry) remain admin-key operations — tenant keys are
+  read/act-as credentials, not self-service accounts.
 - **Training data is screened before it can be learned.** The
   fine-tuning dataset builder runs every record through the guardrail
   screen: PII shapes are redacted into the dataset (the raw payload
@@ -139,9 +161,10 @@ are teaching implementations. Concretely:
 
 ## What production would add
 
-Per-tenant API keys with scopes and rotation, OAuth/OIDC for human
-operators, and the admin gate extended in front of the conversational
-endpoints; budget caps alongside the rate limits; prompt-change
+Scoped, rotatable per-tenant keys (ADR 0015 ships the keys; scopes
+and rotation are the production step), OAuth/OIDC for human
+operators, and tenant self-service writes behind those scopes;
+budget caps alongside the rate limits; prompt-change
 approvals; Microsoft Presidio for PII plus a model-based injection
 classifier and output screening (ADR 0005); distributed (Redis)
 limiter/cache state and a durable (Postgres/Redis) agent checkpointer;

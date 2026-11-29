@@ -6,6 +6,42 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-29
+
+### Added
+
+- **Tenant boundaries: structural isolation gets a credential layer
+  (ADR 0015)** — a full audit of every endpoint, data store and
+  export path found the structural layer sound (per-tenant vector
+  stores, `(tenant, name)` prompt keys, tenant in every cache key,
+  a registry that raises on cross-tenant access) and the identity
+  layer absent: the tenant on a request was asserted, and the only
+  credential was one global admin key. New `app/tenancy.py` resolves
+  each request to a principal — **admin** (`AGENTGATE_API_KEY`,
+  unchanged), **tenant** (a per-tenant key from the new
+  `AGENTGATE_TENANT_KEYS`, secrets seam, constant-time compared),
+  or **anonymous** — and one policy function enforces the binding
+  on every tenant-scoped endpoint. A tenant principal naming
+  another tenant gets **404** (non-disclosure: existence is tenant
+  data); anonymous callers get 401 while enforcement is active.
+  Cross-tenant aggregates (`/gateway/stats`, the prompt list, the
+  unfiltered canary list) are filtered to the caller's own rows.
+  Agent **threads now belong to tenants**: the LangGraph runner
+  enforces ownership on resume (previously the endpoint took no
+  tenant at all — any holder of a thread id could deliver the
+  human decision) and refuses thread-id squatting on run, reading
+  ownership from the checkpointed state so it survives restarts.
+  The fine-tuning dataset builder refuses mixed-tenant records in
+  its core (`build_dataset(..., tenant=...)`), not just at the API
+  endpoint. MCP servers can be bound to one tenant with
+  `AGENTGATE_MCP_TENANT`. Enforcement activates when tenant keys
+  are configured; with none set, the documented demo posture is
+  unchanged (tenant = routing label) and startup logs which
+  posture the process is in. 19 adversarial cross-tenant tests
+  (suite 305 → 324); eval gate unchanged.
+
+## [1.2.0] - 2026-11-29
+
 ### Added
 
 - **Inference & MLOps: self-hosted vLLM serving + canary rollouts

@@ -13,6 +13,7 @@ decision, and the consequences we accepted — including the ones that hurt.
 | [0005](0005-rule-based-guardrails-first.md) | Rule-based guardrails first |
 | [0006](0006-cost-ladder-routing.md) | Cost-ladder routing |
 | [0007](0007-phase3-cloud-seams-scale-to-zero.md) | Phase 3: cloud seams, env-gated, scale-to-zero or not at all |
+| [0008](0008-openbao-for-secrets.md) | Secrets in a self-hosted OpenBao vault, behind a provider seam |
 
 The design these decisions add up to is written up as
 [RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),

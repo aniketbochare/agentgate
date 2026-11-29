@@ -34,7 +34,7 @@ flowchart LR
     PL -. resolves prompts at request time .-> GW
     RAG -. generates through GatewayChatModel .-> GW
     AG -. answers via .-> RAG
-    RAG --> VS[(Vector store<br/>in-memory or Qdrant)]
+    RAG --> VS[(Vector store contract<br/>memory / Qdrant / Pinecone / Elastic / Vertex)]
     GW --> LIT[LiteLLM transport<br/>any-model strings]
     GW --> Mock[Mock provider<br/>deterministic, offline]
     GW --> GEM[Gemini 3.8 Flash]
@@ -157,11 +157,19 @@ One provider class, `LiteLLMProvider` (`app/gateway/providers.py`), speaks [Lite
 
 **Rationale (the layering rule).** LiteLLM is used purely as a *transport beneath* the router — deliberately **not** as the routing layer. Its internal Router/fallback configuration goes unused, because AgentGate already owns that policy: guardrails, rate limiting, the response cache, circuit breakers and the cost ledger all sit in front of every hop, whichever transport carries it, and there must be exactly one policy layer — ours — so behaviour is uniform across native and LiteLLM hops and testable offline with the transport faked. LiteLLM's contribution is breadth (100+ providers behind one call shape) and its own usage/cost reporting, which the provider folds into the same `Completion` contract — preferring `litellm.completion_cost` when available, else the local estimated price table — so LiteLLM traffic lands in the same ledger, breaker and stats as everything else.
 
-### Vector store: Qdrant or in-memory
+### Vector stores: cheap first, managed last
 
-`app/rag/qdrant_store.py` implements the same store contract as the in-memory store. Set `QDRANT_URL` and ingestion/retrieval run on Qdrant — local Docker (`docker compose up qdrant`, `QDRANT_URL=http://localhost:6333`) or Qdrant Cloud (`QDRANT_URL=https://<cluster>.cloud.qdrant.io:6333` + `QDRANT_API_KEY`). Embeddings follow the same env logic: Gemini embeddings (`gemini-embedding-001`, 768-dim) when a Gemini key is set, the deterministic hashing embedder otherwise.
+Five implementations sit behind the one store contract (`ingest` / `search` / `delete` / `len`), and selection is a cost decision before it is a technology one (ADR 0004, amended 2026-11-29). Embeddings follow the same env logic on every store: Gemini embeddings (`gemini-embedding-001`, 768-dim) when a Gemini key is set, the deterministic hashing embedder otherwise.
 
-Phase 3 adds a third implementation behind the same contract: **Vertex AI Vector Search** (`app/rag/vertex_store.py`), selected when `VERTEX_INDEX_ENDPOINT` is set, with tenant isolation carried by datapoint restricts instead of per-tenant collections. Its trade-offs are named in the module, not hidden: chunk text is process-local in this seam (Vertex returns ids and distances, not payloads — production joins text from Firestore/BigQuery), and a deployed index endpoint bills ≈ $0.30/hr for as long as it exists, which is why it is created manually for bounded experiments and never by the Terraform (see [Deployment & cost](#deployment--cost)).
+| Store | Cost shape | Tenant isolation | Selected by | Notes |
+|---|---|---|---|---|
+| In-memory (`app/rag/store.py`) | $0, no infrastructure | Store instance per tenant | Default when nothing is set | What tests, CI and the offline demo run against |
+| **Qdrant** (`app/rag/qdrant_store.py`) — **the default real store** | $0 self-hosted (Docker); Qdrant Cloud free tier hosted | Collection per tenant | `QDRANT_URL` set, or `VECTOR_STORE=qdrant` | Local: `docker compose up qdrant`, `QDRANT_URL=http://localhost:6333`. Cloud: cluster URL + `QDRANT_API_KEY` |
+| **Pinecone serverless** (`app/rag/pinecone_store.py`) | Free tier / per-request serverless pricing — no hourly endpoint | Namespace per tenant (tenant id = namespace) | `VECTOR_STORE=pinecone` (+ `PINECONE_API_KEY`, `PINECONE_INDEX`) | The hosted cheap option: citation metadata returns with query results, so nothing is process-local. The index is created once, outside the request path |
+| **Elasticsearch / OpenSearch** (`app/rag/elastic_store.py`) | $0 self-hosted (Docker); Elastic Cloud if wanted | Index per tenant (same naming as the Qdrant collections) | `VECTOR_STORE=elastic` (+ `ELASTIC_URL`, optional `ELASTIC_API_KEY`) | `dense_vector` kNN; raw [0, 1] cluster scores are converted back to cosine in the store. Also the store whose production behaviour I know best — Elasticsearch backed search at Cerner scale |
+| Vertex AI Vector Search (`app/rag/vertex_store.py`) | **Managed, ≈ $0.30/hr per deployed endpoint (≈ $220/mo)** | Datapoint restricts per tenant | `VECTOR_STORE=vertex` — **explicit only, never a default** | A seam, not a default: chunk text is process-local in this implementation (Vertex returns ids and distances, not payloads — production joins text from Firestore/BigQuery), and the endpoint is created manually for bounded experiments, never by the Terraform (see [Deployment & cost](#deployment--cost)) |
+
+**Selection order** (`app.state.selected_store_kind`): an explicit `VECTOR_STORE` (`qdrant|pinecone|elastic|vertex|memory`) always wins → else Qdrant when `QDRANT_URL` is set → else in-memory. Vertex is deliberately last and explicit-only: an earlier version inferred it from `VERTEX_INDEX_ENDPOINT` being set, which meant an hourly-billing resource could be switched on by leftover env — exactly the failure the $100 budget ceiling cannot absorb.
 
 ### RAG on LangChain — through the gateway, not around it
 
@@ -246,6 +254,7 @@ Every concept below is implemented for real (not stubbed), in the file listed, w
 | **LangChain integration** — the RAG answer path is an LCEL runnable (retriever → Prompt Library prompt → chat model → parser), but the chat model is `GatewayChatModel`, a `BaseChatModel` that calls the AgentGate gateway — so framework traffic keeps routing/fallback/cost/breaker treatment instead of bypassing it | `app/rag/chain.py` (`GatewayChatModel`, `GatewayRetriever`, `RagChainService`); `/rag/query` prefers it, falls back to the Phase 1 service | Direct vendor chat models where the gateway's treatment isn't needed; LangSmith/Langfuse callbacks already attach at this seam |
 | **LangGraph agent** — the agent is a `StateGraph` (plan → execute/handoff → finalize) whose handoff node calls `interrupt()` and parks the run in a checkpointer under a thread id until a human resumes it with `Command(resume=...)` | `app/agents/graph.py`; `POST /agents/run` + `POST /agents/resume` | Durable checkpointer (Postgres/Redis) so paused agents survive restarts; an approval-queue UI on top of the same resume API |
 | **Vector database (Qdrant)** — a second store implementation behind the Phase 1 store contract: chunk → embed → upsert with payload, `query_points` for retrieval, deterministic point ids so re-ingestion overwrites | `app/rag/qdrant_store.py`; selected by `QDRANT_URL` in `app/state.py` via `build_vector_store()` | Qdrant Cloud or a sharded self-hosted cluster; hybrid (dense + sparse) search and payload-filtered tenancy |
+| **Vector stores, cheap-first (Pinecone / Elastic / Vertex)** — three more implementations of the same contract, ordered by cost shape: Pinecone serverless (namespace per tenant, citation metadata returned by the service), Elasticsearch/OpenSearch (index per tenant, `dense_vector` kNN), Vertex Vector Search (restricts per tenant) | `app/rag/pinecone_store.py`, `app/rag/elastic_store.py`, `app/rag/vertex_store.py`; selected by `VECTOR_STORE` in `app.state.selected_store_kind` | The managed end-state each vendor sells; Vertex only when a deployment deliberately accepts its hourly endpoint billing (ADR 0004) |
 | **LLM tracing (Langfuse)** — env-gated callback handler on LangChain/LangGraph runs plus spans around gateway calls; unset means zero tracing and zero errors | `app/observability.py` (`get_langfuse_callback`, `trace_span`, `langchain_config`); span wrap in `Gateway.chat` | Self-hosted Langfuse at scale, or LangSmith at the same callback seam; trace-based evals feeding the golden set |
 | **LiteLLM transport** — one provider class carrying LiteLLM model strings (`gemini/…`, `anthropic/…`, `xai/…`, `openai/…`), so a tenant route can name any of 100+ models; used as transport only — AgentGate's router keeps policy, LiteLLM's own Router stays unused | `LiteLLMProvider` in `app/gateway/providers.py`; example tenants `acme` / `globex` / `initech` installed in `app/gateway/router.py` | A LiteLLM proxy deployment for centralised key management — the provider's call shape doesn't change |
 | **Guardrails** — input screen before the gateway call: prompt-injection patterns (ignore-previous-instructions, system-prompt extraction, role override) block with HTTP 400 + the rule id (offending content is never echoed); SSN / credit-card shapes are redacted and the request proceeds; an input-length budget blocks context-stuffing | `app/guardrails/screen.py`, enforced in `app/api.py`; hit counters in `/gateway/stats` | The Presidio PII engine already ships as an option (`GUARDRAILS_PII=presidio`, optional extra — detections block as `PII_PRESIDIO.*`, with a logged fallback to rules); still roadmap: model-based classifiers under the regex layer (regex is trivially evadable), output screening, per-tenant policy packs, human review queues |
@@ -290,7 +299,7 @@ For the Phase 2 surface, use the console (walkthrough in the "Real bot platform"
 
 - **Hand-rolled core, frameworks at the seams.** The platform core (routing, breaking, costing, prompt versioning, scoring) is plain Python because those are the decisions this project exists to show. LangChain and LangGraph were adopted where they are the industry tool — chain composition and agent state graphs — but *behind* the gateway wrapper, never around it: framework convenience does not get to bypass routing, cost accounting or the eval story.
 - **Embeddings: hashing offline, Gemini when keyed.** The hashing bag-of-words embedder is deterministic, offline, zero-download — and honestly *not* semantic ("car" ≠ "automobile"). With a Gemini key, `build_embedder()` swaps in `gemini-embedding-001` and retrieval becomes genuinely semantic. Either way the stores speak `list[float]` + cosine, and retrieval quality is the eval harness's job to measure.
-- **Stores: in-memory by default, Qdrant when configured.** The ledger and prompt library are process-local by design; the vector store is in-memory unless `QDRANT_URL` is set. The classes are the seams: production swaps are Redis/Postgres for prompts and ledger, a queue for ingestion — construction changes, call sites don't.
+- **Stores: in-memory by default, cheap stores next, managed last.** The ledger and prompt library are process-local by design; the vector store is in-memory unless configured — then Qdrant (self-hosted, $0), Pinecone serverless or Elasticsearch by explicit `VECTOR_STORE`, with Vertex Vector Search explicit-only because its endpoint bills by the hour. The classes are the seams: production swaps are Redis/Postgres for prompts and ledger, a queue for ingestion — construction changes, call sites don't.
 - **In-memory limiter and cache.** The token buckets and the response cache are per-process, so behind two replicas each tenant effectively gets double the rate and a coin-flip cache. Both classes take an injectable clock and expose snapshots precisely so the distributed version (Redis, same key shapes) is a construction swap, not a redesign.
 - **Rule-based guardrails.** Regex and patterns are the honest floor, not the ceiling: they catch the textbook attacks, are trivially evaded by paraphrase, and say so in `app/guardrails/screen.py`. Production layers a model-based classifier and output screening on top; the rule ids and block/redact contract stay the same.
 - **Extractive mock answers.** The mock provider answers RAG questions by ranking retrieved sentences, so offline answers are grounded in the retrieved context instead of invented. That is also what makes the eval gate meaningful without keys.
@@ -359,7 +368,9 @@ flowchart LR
 | Env var | Seam that lights up | Extra required |
 |---|---|---|
 | `GOOGLE_CLOUD_PROJECT` | `vertex` tenant route (`vertex_ai/…` via LiteLLM, ADC auth) | none beyond LiteLLM (core) |
-| `VERTEX_INDEX_ENDPOINT` (+ `VERTEX_INDEX_ID`, `VERTEX_DEPLOYED_INDEX_ID`) | Vertex AI Vector Search store, tenant isolation via datapoint restricts | `google-cloud-aiplatform` |
+| `VECTOR_STORE=pinecone` (+ `PINECONE_API_KEY`, `PINECONE_INDEX`) | Pinecone serverless vector store, tenant isolation via namespaces | `pinecone` |
+| `VECTOR_STORE=elastic` (+ `ELASTIC_URL`, optional `ELASTIC_API_KEY`) | Elasticsearch/OpenSearch vector store, tenant isolation via per-tenant indexes | `elasticsearch` |
+| `VECTOR_STORE=vertex` (+ `VERTEX_INDEX_ENDPOINT`, `VERTEX_INDEX_ID`, `VERTEX_DEPLOYED_INDEX_ID`) | Vertex AI Vector Search store, tenant isolation via datapoint restricts — explicit-only, never inferred (ADR 0004) | `google-cloud-aiplatform` |
 | `BIGQUERY_DATASET` | Cost ledger mirrors to BigQuery, batched at 50 rows | `google-cloud-bigquery` |
 | `LEDGER_JSONL_PATH` | Cost ledger mirrors to a local JSONL file | none |
 | `PUBSUB_TOPIC` | `conversation.completed` event per finished turn | `google-cloud-pubsub` |
@@ -398,8 +409,8 @@ app/
                    Presidio engine), length budget
   prompts/         versioned prompt library: experiments, rollback, render
   rag/             embeddings (hashing + Gemini), chunking, vector stores
-                   (in-memory + qdrant_store.py + vertex_store.py),
-                   grounded answering,
+                   (in-memory + qdrant_store.py + pinecone_store.py +
+                   elastic_store.py + vertex_store.py), grounded answering,
                    chain.py (LangChain: GatewayChatModel + retriever)
   agents/          graph.py (LangGraph runtime, interrupt handoff),
                    runtime.py (hand-rolled reference runtime), tools

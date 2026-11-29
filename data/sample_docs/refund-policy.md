@@ -1,0 +1,3 @@
+# NimbusDesk Refund Policy
+
+NimbusDesk offers a 30-day money-back guarantee on all paid plans. If you cancel within the first 30 days of a paid subscription, you receive a full refund of the amount paid, no questions asked. After 30 days, annual plans are refunded on a pro-rated basis for the unused whole months remaining in the term. Monthly plans are not refunded after the first 30 days, but you keep access until the end of the paid month. Refunds are issued to the original payment method within 5 to 10 business days. To request a refund, contact billing@nimbusdesk.example or use the Billing page in your workspace settings. Refunds do not apply to add-on credits that have already been consumed.

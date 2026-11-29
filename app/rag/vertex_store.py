@@ -2,9 +2,12 @@
 in-memory `VectorStore` and `QdrantVectorStore`, behind the same
 contract (`ingest` / `search` / `delete` / `len`).
 
-Selection is by environment, in `app.state.make_store_factory`:
-`VERTEX_INDEX_ENDPOINT` set -> this store; else `QDRANT_URL` -> Qdrant;
-else in-memory. Required env when selected:
+Selection is by environment, in `app.state.selected_store_kind`:
+ONLY an explicit `VECTOR_STORE=vertex` selects this store. It is
+never a default and never inferred from `VERTEX_INDEX_ENDPOINT`
+being set — a deployed endpoint bills by the hour, so selecting it
+is a deliberate act (ADR 0004, amended 2026-11-29). Required env
+when selected:
 
     GOOGLE_CLOUD_PROJECT (or VERTEX_PROJECT)   project holding the index
     VERTEX_LOCATION          region, default us-central1
@@ -152,9 +155,9 @@ class VertexVectorStore:
                 )
             except ImportError as exc:
                 raise RuntimeError(
-                    "VERTEX_INDEX_ENDPOINT is set but google-cloud-aiplatform is not installed; "
+                    "VECTOR_STORE=vertex but google-cloud-aiplatform is not installed; "
                     "install the optional extras (pip install -r requirements-optional.txt) "
-                    "or unset VERTEX_INDEX_ENDPOINT"
+                    "or select a different store"
                 ) from exc
 
     def ingest(self, doc_id: str, title: str, text: str) -> int:

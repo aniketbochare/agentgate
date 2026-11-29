@@ -36,12 +36,22 @@ def make_store_factory():
     tenant keeps the original `agentgate_docs` collection name). This is
     what makes console knowledge-base injection tenant-safe: an article
     added for `acme` is invisible to `default`'s retrieval.
-    """
-    cache: dict[str, VectorStore | QdrantVectorStore] = {}
 
-    def store_for(tenant: str) -> VectorStore | QdrantVectorStore:
+    Phase 3 adds a third selection, checked first: when
+    VERTEX_INDEX_ENDPOINT is set, stores are Vertex AI Vector Search,
+    with tenant isolation carried by datapoint restricts instead of
+    collections (see rag/vertex_store.py for the trade-offs, including
+    the process-local chunk-text map).
+    """
+    cache: dict = {}
+
+    def store_for(tenant: str):
         if tenant not in cache:
-            if os.environ.get("QDRANT_URL"):
+            if os.environ.get("VERTEX_INDEX_ENDPOINT"):
+                from .rag.vertex_store import VertexVectorStore
+
+                cache[tenant] = VertexVectorStore(tenant=tenant, embedder=build_embedder())
+            elif os.environ.get("QDRANT_URL"):
                 collection = COLLECTION if tenant == "default" else f"{COLLECTION}_{tenant}"
                 cache[tenant] = QdrantVectorStore(collection=collection, embedder=build_embedder())
             else:

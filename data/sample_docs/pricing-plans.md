@@ -1,0 +1,3 @@
+# NimbusDesk Plans and Pricing
+
+NimbusDesk has three plans. The Starter plan costs 19 dollars per agent per month and includes email support, a shared inbox, and up to 3 automations. The Growth plan costs 49 dollars per agent per month and adds live chat, unlimited automations, custom reports, and the AI drafting assistant. The Enterprise plan costs 99 dollars per agent per month and adds single sign-on with SAML, audit logs, a dedicated success manager, and a 99.9 percent uptime SLA. All plans include unlimited end users and unlimited tickets. Annual billing saves 20 percent compared with monthly billing on every plan. Nonprofits and startups younger than two years receive a 30 percent discount on any plan.

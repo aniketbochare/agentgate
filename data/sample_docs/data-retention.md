@@ -1,0 +1,3 @@
+# NimbusDesk Data Retention and Backups
+
+NimbusDesk retains active workspace data for the life of the subscription. When a workspace is cancelled, its data is kept for 90 days in case the customer returns, and then it is permanently deleted. Individual deleted tickets are recoverable from the trash for 30 days. Backups of all production data are taken every 6 hours and retained for 35 days. Backups are stored in a separate region from the primary data centre. Customers on the Enterprise plan can request a full data export in JSON or CSV format at any time, and exports are delivered within 48 hours. Audit log entries are retained for 12 months on the Enterprise plan and 90 days on other plans.

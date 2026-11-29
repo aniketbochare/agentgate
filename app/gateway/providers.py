@@ -79,6 +79,17 @@ def default_groq_model() -> str:
     return os.environ.get("AGENTGATE_GROQ_MODEL", "openai/gpt-oss-120b")
 
 
+def default_ollama_model() -> str:
+    """The Ollama model the `offline-local` tenant route uses.
+
+    `llama3.1` is the reference local model (the 8B variant is the one a
+    laptop actually runs). Override with AGENTGATE_OLLAMA_MODEL — which
+    local models exist is a property of the operator's machine, exactly
+    like cloud model availability is a property of the account.
+    """
+    return os.environ.get("AGENTGATE_OLLAMA_MODEL", "llama3.1")
+
+
 class MockProvider(BaseProvider):
     """Deterministic offline provider.
 
@@ -611,6 +622,12 @@ def build_providers() -> dict[str, BaseProvider]:
             "ANTHROPIC_API_KEY",
             "XAI_API_KEY",
             "OPENAI_API_KEY",
+            # Phase 3 transports need no API key: Vertex authenticates
+            # via ADC (a project id is the signal it is configured), and
+            # Ollama is a local server (its host var is the signal).
+            "GOOGLE_CLOUD_PROJECT",
+            "VERTEXAI_PROJECT",
+            "OLLAMA_HOST",
         )
     ):
         providers["litellm"] = LiteLLMProvider()

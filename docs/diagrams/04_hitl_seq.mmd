@@ -1,0 +1,21 @@
+sequenceDiagram
+  autonumber
+  participant U as Customer
+  participant A as API
+  participant G as LangGraph
+  participant K as Checkpointer
+  participant HA as Human agent
+  U->>A: POST /agents/run
+  A->>G: invoke (new thread)
+  G->>G: plan → handoff trigger
+  G->>K: interrupt() + save state
+  G-->>A: paused, thread_id
+  A-->>U: a specialist will review
+  Note over G,K: Run is stopped · SQLite checkpointer survives restarts
+  HA->>A: POST /agents/resume
+  A->>G: same tenant owns thread?
+  G-->>A: 404 if not · 409 if not paused
+  G->>K: load checkpoint
+  G->>G: Command(resume) → finalize
+  G-->>A: trace + resolution status
+  A-->>U: outcome, survey, transcript

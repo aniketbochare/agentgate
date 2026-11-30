@@ -1,0 +1,43 @@
+erDiagram
+  direction LR
+  TENANT ||--o{ PROMPT : "keys (tenant, name)"
+  PROMPT ||--|{ PROMPT_VERSION : "immutable versions"
+  PROMPT ||--o| EXPERIMENT : "challenger, percent"
+  TENANT ||--|| ROUTE : "ordered hops"
+  ROUTE ||--|{ HOP : "provider, model"
+  TENANT ||--o{ LEDGER_ENTRY : "append-only"
+  TENANT ||--o{ KB_ARTICLE : "per-tenant store"
+  KB_ARTICLE ||--|{ CHUNK : "~500 chars + vector"
+  TENANT ||--o{ AGENT_THREAD : "owned by"
+  TENANT ||--o{ SURVEY : "resolved only"
+  TENANT ||--o{ MODEL_ARTIFACT : "registry"
+  TENANT ||--o| BUDGET : "USD cap"
+  LEDGER_ENTRY {
+    string trace_id
+    string tenant
+    string provider
+    string model
+    int tokens_in
+    int tokens_out
+    float cost_usd_est
+    float latency_ms
+    bool ok
+    bool cached
+  }
+  PROMPT_VERSION {
+    int version
+    string status "draft|active|archived"
+    string template
+  }
+  AGENT_THREAD {
+    string thread_id
+    string status "running|paused|done"
+    json checkpoint
+  }
+  MODEL_ARTIFACT {
+    string id
+    string dataset_sha256
+    json eval_scores
+    string status
+    string promoted_by
+  }

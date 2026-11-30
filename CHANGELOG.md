@@ -6,6 +6,58 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-29
+
+### Added
+
+- **Transcript email (ADR 0020)** — the resolution loop's records
+  artifact: when a conversation resolves and the resolving request
+  carries the customer's address (`customer_email` on
+  `POST /agents/run`), the platform emails the customer their
+  transcript (brand, date, conversation reference, resolution
+  summary, messages in order; plain text + simple HTML). The rule
+  is the surveys' resolved-only rule with the status vocabulary
+  imported from `app/surveys.py`, so the two features cannot drift.
+  Content is guardrail-screened before it leaves — the emailed
+  copy is the screened copy, a blocking rule means no email with
+  the rule id recorded, and system messages are filtered before
+  screening. Send records (the audit trail) store only a SHA-256
+  hash and a redacted form of the customer's address; the raw
+  address appears in no record, log, metric label, or response.
+- **Trigger modes for transcripts**, mirroring surveys:
+  `TRANSCRIPT_TRIGGER_MODE=direct` (default — in-process at
+  resolution time) or `event` — the API stages the delivery and
+  the event-workflow consumer discharges it off
+  `conversation.completed` (the event is the release signal; the
+  staged store carries the content, keeping customer text and
+  addresses off the bus). Idempotency is per (tenant,
+  conversation): terminal state rebuilt from durable send records
+  at startup, discharge deletes the staged job, provider retries
+  bounded by `TRANSCRIPT_MAX_ATTEMPTS` (default 3) — duplicates,
+  redeliveries, and restarts proven by tests to send exactly once.
+  The consumer's per-tenant aggregates gain `transcripts_sent`.
+- **Email provider seam** (`app/transcripts.py`): a log sender by
+  default (demo and tests send nothing real) and **stdlib SMTP**
+  as the first real provider — no new dependency in either
+  requirements file — selected by `EMAIL_PROVIDER` /
+  `EMAIL_SMTP_HOST` in the platform's usual conventions. Every
+  send is ledgered through the gateway's record seam at
+  `EMAIL_PRICES_PER_MESSAGE` ($0.00 for both shipped routes: the
+  operator's relay carries no per-message fee; a metered ESP
+  joins the table when its provider class lands). Budget caps do
+  not gate sends (ADR 0020 §8). New metric:
+  `agentgate_transcript_emails_total` (tenant, status).
+- **Per-tenant transcript configuration**
+  (`AGENTGATE_TENANT_TRANSCRIPTS`, JSON through the env/secrets
+  seam: enabled, from-name, from-address, reply-to, subject
+  template; global `TRANSCRIPT_FROM_*` fallbacks), fail-closed —
+  malformed or incomplete config disables the channel for that
+  tenant. Configured tenants are named in the boot log.
+- **Erasure coverage**: the ADR 0017 walk gains a `transcripts`
+  section — send records and staged jobs (the platform's one raw-
+  address store) are purged in memory and in the durable sinks;
+  the other tenant's records are untouched.
+
 ## [1.5.0] - 2026-11-29
 
 ### Added

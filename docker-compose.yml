@@ -45,6 +45,15 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
       KAFKA_OUTBOX_PATH: ${KAFKA_OUTBOX_PATH:-/data/event-workflow/outbox.sqlite3}
       EVENT_CONSUMER_SNAPSHOT_PATH: /data/event-workflow/snapshot.json
+      # Transcript email (ADR 0020): the trigger mode is a
+      # deployment policy (direct default; the kafka profile's
+      # consumer discharges in event mode). Both transcript stores
+      # live on the shared volume: in event mode the API stages
+      # deliveries in the staging file and the consumer discharges
+      # them; the records file is the shared audit trail.
+      TRANSCRIPT_TRIGGER_MODE: ${TRANSCRIPT_TRIGGER_MODE:-}
+      TRANSCRIPT_STAGING_PATH: /data/event-workflow/transcript-staging.jsonl
+      TRANSCRIPT_JSONL_PATH: /data/event-workflow/transcript-records.jsonl
     volumes:
       - event_workflow:/data/event-workflow
     depends_on:
@@ -341,9 +350,14 @@ services:
   # The consumer workflow (app/event_workflow.py): per-tenant
   # aggregates, event-driven survey triggers (this profile selects
   # event mode — the API's direct path remains the default
-  # elsewhere), and the fine-tuning dataset intake. It shares the
-  # app image and the event-workflow volume with the API service,
-  # which reads the consumer's stats snapshot from the same path.
+  # elsewhere), the fine-tuning dataset intake, and transcript
+  # delivery discharge (ADR 0020: TRANSCRIPT_TRIGGER_MODE=event —
+  # the API stages deliveries in the shared staging file, this
+  # service sends them when the completion event arrives; the
+  # default email provider is the log sender, so the demo sends
+  # nothing real). It shares the app image and the event-workflow
+  # volume with the API service, which reads the consumer's stats
+  # snapshot from the same path.
   event-consumer:
     build: .
     profiles: ["kafka"]
@@ -352,6 +366,9 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_CONSUMER_GROUP: agentgate-event-workflow
       SURVEY_TRIGGER_MODE: event
+      TRANSCRIPT_TRIGGER_MODE: event
+      TRANSCRIPT_STAGING_PATH: /data/event-workflow/transcript-staging.jsonl
+      TRANSCRIPT_JSONL_PATH: /data/event-workflow/transcript-records.jsonl
       EVENT_WORKFLOW_DATA_DIR: /data/event-workflow
       EVENT_CONSUMER_SNAPSHOT_PATH: /data/event-workflow/snapshot.json
     volumes:

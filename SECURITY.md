@@ -111,6 +111,23 @@ are teaching implementations. Concretely:
   `SURVEY_JSONL_PATH` set, records are also mirrored to a JSONL
   sink and reloaded at boot (ADR 0018); sink failures are counted,
   never raised into a submission.
+- **Transcript email is screened, and the customer's address is
+  barely stored (ADR 0020).** A transcript is emailed only for a
+  resolved conversation, only to an address the customer supplied
+  on that conversation, and only after the content passes the
+  guardrail screen — redactions are applied to the emailed copy,
+  a blocking rule means no email (rule id recorded), and system
+  messages are filtered out before screening. The durable send
+  record holds only a SHA-256 hash and a redacted form
+  (`j***@example.com`) of the address — never the raw address,
+  which appears in no record, log line, metric label, or API
+  response; in event trigger mode it exists only inside a staged
+  delivery, deleted at discharge. Per-tenant enablement
+  (`AGENTGATE_TENANT_TRANSCRIPTS`) is fail-closed: malformed or
+  incomplete config disables the channel for that tenant rather
+  than enabling it. Tenant erasure purges send records and staged
+  jobs. The default sender sends nothing (log outbox); real
+  delivery is stdlib SMTP through the operator's own relay.
 - **Budget caps are a hard control when configured (ADR 0016).**
   `AGENTGATE_TENANT_BUDGETS` (secrets seam) gives a tenant a USD
   spend ceiling, enforced pre-flight from the ledger's own

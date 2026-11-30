@@ -69,6 +69,19 @@ app/
                selects JsonlSurveySink; service reloads at boot;
                sink failures counted (sink_errors), never raised —
                except in purge_tenant, where they propagate
+  transcripts.py  transcript email (ADR 0020): resolved-only (the
+               surveys rule — RESOLVED_STATUSES is imported, never
+               copied); TRANSCRIPT_TRIGGER_MODE direct|event (event
+               = staged here, discharged by event_workflow off
+               conversation.completed); content screened before
+               render/stage, system messages filtered; send records
+               hold address hash + redaction ONLY — the raw address
+               lives solely in a staged job until discharge; email
+               seam = log sender default, stdlib SMTP real route
+               (no new dependency); sends ledger via Gateway._record
+               at EMAIL_PRICES_PER_MESSAGE ($0.00); budget caps do
+               NOT gate sends (ADR 0020 §8); erasure walks both
+               stores (records + staging)
   guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
   events.py    conversation.completed publisher seam (NullPublisher default)
   gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)

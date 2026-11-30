@@ -1,0 +1,56 @@
+flowchart TB
+  classDef entry fill:#FFFFFF,stroke:#33546E,color:#1B3A5C
+  classDef edge fill:#FBF0DD,stroke:#C47F17,color:#5A3A06,font-weight:bold
+  classDef svc fill:#EEF3F7,stroke:#33546E,color:#1B3A5C
+  classDef core fill:#DCE8F4,stroke:#1B3A5C,color:#1B3A5C,font-weight:bold
+  classDef store fill:#E1EFEA,stroke:#1F7A6C,color:#0F4A40
+  classDef tx fill:#FFFFFF,stroke:#7A8FA3,color:#33546E
+
+  subgraph E["Entry"]
+    direction LR
+    C1["Console<br/>web/"]:::entry
+    C2["HTTP API<br/>app/api.py"]:::entry
+    C3["MCP server<br/>stdio + remote"]:::entry
+    C4["Speech API<br/>STT / TTS"]:::entry
+  end
+  subgraph X["Edge controls"]
+    direction LR
+    T["enforce_tenant<br/>app/tenancy.py<br/>401 / 404"]:::edge
+    G["Guardrail screen<br/>app/guardrails/<br/>400 block · redact"]:::edge
+  end
+  subgraph S["Product services"]
+    direction LR
+    PL["Prompt Library<br/>versions · experiments"]:::svc
+    R["RAG chain<br/>LangChain LCEL"]:::svc
+    A["Agent runtime<br/>LangGraph + interrupt()"]:::svc
+    SV["Surveys · Transcripts"]:::svc
+    FT["Fine-tune registry<br/>gate · canary"]:::svc
+  end
+  subgraph GW["Gateway policy core · app/gateway/  (the only path to a model)"]
+    direction LR
+    L["Rate limiter<br/>429"]:::core --> CA["Response cache<br/>$0 hits"]:::core --> B["Budget pre-flight<br/>402"]:::core --> RT["Router<br/>cost ladder · canary"]:::core --> BR["Circuit breakers<br/>retry once · fallback"]:::core --> LG["Cost ledger"]:::core
+  end
+  subgraph P["Transports (no policy)"]
+    direction LR
+    N["Native: Gemini · Claude<br/>xAI · OpenAI"]:::tx
+    LL["LiteLLM transport<br/>100+ models"]:::tx
+    V["vLLM self-hosted<br/>base + LoRA"]:::tx
+    M["Mock<br/>offline, deterministic"]:::tx
+  end
+  subgraph D["State and side channels"]
+    direction LR
+    VS[("Vector stores<br/>per-tenant")]:::store
+    CK[("Checkpointer<br/>memory · SQLite")]:::store
+    OB[("Outbox · events<br/>Null · Pub/Sub · Kafka")]:::store
+    SK[("Ledger sinks<br/>BigQuery · JSONL")]:::store
+    MT["/metrics · OTel"]:::store
+  end
+  E --> X --> S
+  S --> GW
+  C2 --> GW
+  GW --> P
+  R --> VS
+  A --> CK
+  LG --> SK
+  LG --> MT
+  GW --> OB

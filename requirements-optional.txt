@@ -20,6 +20,12 @@ google-cloud-bigquery>=3.25
 # Pub/Sub event publisher (PUBSUB_TOPIC set).
 google-cloud-pubsub>=2.21
 
+# Kafka event streaming (ADR 0019): the outbox relay's producer and
+# the event workflow consumer (EVENT_PUBLISHER=kafka or
+# KAFKA_BOOTSTRAP_SERVERS set). Pure-Python client — no librdkafka
+# build step; see ADR 0019 for the client choice.
+kafka-python>=2.0
+
 # Vertex AI Vector Search store (VECTOR_STORE=vertex) and the
 # Vertex route's ADC stack.
 google-cloud-aiplatform>=1.64

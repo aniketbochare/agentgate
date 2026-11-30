@@ -1,0 +1,12 @@
+flowchart TB
+  classDef s fill:#EEF3F7,stroke:#33546E,color:#1B3A5C
+  classDef g fill:#FBF0DD,stroke:#C47F17,color:#5A3A06,font-weight:bold
+  classDef ok fill:#E1EFEA,stroke:#1F7A6C,color:#0F4A40
+  A["Resolved conversations<br/>+ CSAT records"]:::s --> B["Dataset builder<br/>PII redact · drop injection<br/>dedupe · tenant-pure"]:::s
+  B --> C["LoRA / QLoRA job<br/>Qwen2.5-3B"]:::s --> D{"Eval gate<br/>regression > 0.02?"}:::g
+  D -- "yes" --> X["Blocked<br/>stays in registry"]:::g
+  D -- "no" --> E["Registry: promote<br/>admin key, audit fields"]:::s
+  E --> F["Canary 5%<br/>sha256 bucket"]:::ok --> G{"Both arms healthy?<br/>error rate under 10%"}:::g
+  G -- "yes" --> H["Ramp 25 → 50 → 100%"]:::ok
+  G -- "no" --> R["Rollback: percent = 0<br/>next request, no deploy"]:::g
+  H --> I["Serve via vLLM<br/>base + adapter"]:::ok --> A

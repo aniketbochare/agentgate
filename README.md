@@ -12,6 +12,11 @@ Under the tagline, the platform itself: a multi-provider LLM gateway, a versione
 
 AgentGate distils the systems I ran in production for a conversational-AI platform (multi-tenant LLM traffic, prompt management for dozens of enterprise brands, RAG-backed agents, eval-gated releases) into one readable codebase. The platform core — routing, fallback, circuit breaking, cost accounting, prompt versioning — is hand-rolled plain Python, because those are the decisions worth defending. The modern stack is then integrated *at the seams where it is the industry tool*: LangChain composes the RAG chain, LangGraph runs the agent, Qdrant stores the vectors — all of it behind the gateway, so every call still gets routing, fallback and cost treatment. It runs end-to-end offline on a deterministic mock provider; plug in Gemini / Claude / Grok keys and the same code answers for real.
 
+## See it
+
+- **[Diagrams](docs/diagrams.md)** — all twelve design diagrams (trust boundaries, request and handoff sequences, agent and breaker state machines, outbox, erasure, data model, deployment, and the computed cost chart), each rendered from a text source in [`docs/diagrams/`](docs/diagrams/) and captioned with what it proves.
+- **[Watch it work](docs/demo.md)** — the three-act live demo script: a cited answer from an injected knowledge base (Trust), a killed provider absorbed in the open (Governance), and an agent that pauses on a real `interrupt()` for a human decision (Resolution). Ten minutes, offline, zero keys.
+
 ## Why "AgentGate"?
 
 Every company is about to put an AI agent in front of its customers. The demo is easy. The hard question is what stands **between** the agent and the customer — and the honest answer, in most stacks, is nothing.

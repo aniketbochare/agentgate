@@ -332,6 +332,17 @@ def gateway_stats(request: Request):
     st = state(request)
     stats = st.gateway.stats()
     stats["guardrails"] = st.guardrails.stats()
+    # Event workflow (ADR 0019): the Kafka consumer is its own
+    # process; it publishes an atomic JSON snapshot at
+    # EVENT_CONSUMER_SNAPSHOT_PATH, and this endpoint surfaces it
+    # when the same path is configured here. Absent file = the
+    # section is simply not present (the demo posture). The tenant
+    # filtering below applies to it exactly like the other rollups.
+    from .event_workflow import load_snapshot
+
+    _consumer_snapshot = load_snapshot(os.environ.get("EVENT_CONSUMER_SNAPSHOT_PATH"))
+    if _consumer_snapshot is not None:
+        stats["event_consumer"] = _consumer_snapshot
     # Tenant boundary (ADR 0015): the stats rollup is per-tenant
     # operational data — spend, volume, error rates. While tenant
     # enforcement is active, a tenant principal sees only its own
@@ -355,6 +366,16 @@ def gateway_stats(request: Request):
         ]
         stats["canary"] = [c for c in stats["canary"] if c["tenant"] == own]
         stats["budgets"] = [b for b in stats.get("budgets", []) if b["tenant"] == own]
+        if "event_consumer" in stats:
+            _ec = stats["event_consumer"]
+            _ec["tenants"] = {
+                t: row for t, row in _ec.get("tenants", {}).items() if t == own
+            }
+            _ec["processed"] = sum(
+                row.get("completed_conversations", 0) + row.get("surveys", 0)
+                for row in _ec["tenants"].values()
+            )
+            stats["event_consumer"] = _ec
         stats["tenant_view"] = own
     return stats
 

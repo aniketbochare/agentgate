@@ -35,6 +35,18 @@ services:
       VLLM_API_KEY: ${VLLM_API_KEY:-}
       FINETUNED_MODEL_BASE_URL: ${FINETUNED_MODEL_BASE_URL:-}
       FINETUNED_CANARY_PERCENT: ${FINETUNED_CANARY_PERCENT:-}
+      # Kafka event streaming (ADR 0019): set EVENT_PUBLISHER=kafka
+      # with KAFKA_BOOTSTRAP_SERVERS=kafka:29092 (and run the kafka
+      # profile) to switch the event seam to the outbox mode. The
+      # snapshot path is where /gateway/stats reads the event
+      # workflow consumer's aggregates; the shared volume below is
+      # also where the outbox SQLite file lives in this mode.
+      EVENT_PUBLISHER: ${EVENT_PUBLISHER:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      KAFKA_OUTBOX_PATH: ${KAFKA_OUTBOX_PATH:-/data/event-workflow/outbox.sqlite3}
+      EVENT_CONSUMER_SNAPSHOT_PATH: /data/event-workflow/snapshot.json
+    volumes:
+      - event_workflow:/data/event-workflow
     depends_on:
       - qdrant
 
@@ -272,8 +284,86 @@ services:
       - loki
       - tempo
 
+  # Kafka event streaming (ADR 0019). Not part of the default stack:
+  #   docker compose --profile kafka up -d
+  # brings up a single-node Apache Kafka in KRaft mode (no
+  # Zookeeper) plus the event workflow consumer. The API joins Kafka
+  # mode when started with EVENT_PUBLISHER=kafka and
+  # KAFKA_BOOTSTRAP_SERVERS=localhost:9092 (host) — inside compose,
+  # kafka:29092. Demo-grade only: one broker, replication factor 1,
+  # a named volume, no auth on the localhost-bound listener — the
+  # production shape (multi-broker, RF>=3, SASL/TLS) is ADR 0019.
+  kafka:
+    image: apache/kafka:3.9.0
+    profiles: ["kafka"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka_data:/tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot topic creation: the two event topics + the outbox DLQ.
+  # Partition counts are small and deliberate — the tenant is the
+  # message key, so a tenant's events stay ordered on one partition.
+  kafka-topics:
+    image: apache/kafka:3.9.0
+    profiles: ["kafka"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic conversation.completed --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic survey.completed --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic agentgate.events.dead-letter --partitions 1 --replication-factor 1
+
+  # The consumer workflow (app/event_workflow.py): per-tenant
+  # aggregates, event-driven survey triggers (this profile selects
+  # event mode — the API's direct path remains the default
+  # elsewhere), and the fine-tuning dataset intake. It shares the
+  # app image and the event-workflow volume with the API service,
+  # which reads the consumer's stats snapshot from the same path.
+  event-consumer:
+    build: .
+    profiles: ["kafka"]
+    command: python -m app.event_workflow
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_CONSUMER_GROUP: agentgate-event-workflow
+      SURVEY_TRIGGER_MODE: event
+      EVENT_WORKFLOW_DATA_DIR: /data/event-workflow
+      EVENT_CONSUMER_SNAPSHOT_PATH: /data/event-workflow/snapshot.json
+    volumes:
+      - event_workflow:/data/event-workflow
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+
 volumes:
   qdrant_storage:
+  kafka_data:
+  event_workflow:
   langfuse_db:
   prometheus_data:
   loki_data:

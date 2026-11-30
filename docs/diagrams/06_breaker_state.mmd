@@ -1,0 +1,12 @@
+stateDiagram-v2
+  direction LR
+  [*] --> Closed
+  Closed --> Closed: success (reset count)
+  Closed --> Open: 3 consecutive failures
+  Open --> HalfOpen: 30 s cooldown elapsed
+  HalfOpen --> Closed: single probe succeeds
+  HalfOpen --> Open: probe fails (cooldown restarts)
+  note right of Open
+    Calls skip this hop and
+    fall through the route chain
+  end note

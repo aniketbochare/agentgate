@@ -1,7 +1,7 @@
 # AgentGate
 
 [![CI](https://github.com/aniketbochare/agentgate/actions/workflows/ci.yml/badge.svg)](https://github.com/aniketbochare/agentgate/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-346%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-372%20passing-brightgreen)
 ![Eval gate](https://img.shields.io/badge/eval%20gate-CI%20enforced-blue)
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -297,6 +297,7 @@ Every concept below is implemented for real (not stubbed), in the file listed, w
 | **Observability / trace propagation** — every request gets a trace id (caller's `X-Trace-Id` honoured, else a fresh uuid), returned on the response header and embedded in gateway/RAG/agent response bodies; every gateway call emits one JSON-lines log record (trace id, tenant, provider, model, tokens, cost, latency, cache hit, breaker state); Langfuse spans/callbacks layer on top when configured (see below) | `app/observability.py`; middleware in `app/main.py`; log calls in `app/gateway/router.py` | OpenTelemetry: spans instead of log fields, context propagated into provider calls, logs/traces exported to a collector — this module is the seam where it plugs in |
 | **Secrets (OpenBao)** — provider keys resolve at startup through a provider seam: env by default; when `OPENBAO_ADDR` is set, a self-hosted OpenBao vault (KV v2, token or AppRole auth, least-privilege read-only policy, file audit device) overlays the environment before the gateway is constructed; an unreachable vault degrades to env with a structured warning, never a crash | `app/secrets/`; policy + server config in `infra/openbao/`; seeding in `scripts/seed-vault.sh`; wiring in `app/state.py` | GCP Secret Manager (already the Terraform'd option) or an externally hosted vault — a scale-to-zero service can't host its own always-on vault; dynamic secrets + lease renewal would attach at the same seam (ADR 0008) |
 | **API auth** — one admin key (`AGENTGATE_API_KEY`, through the secrets seam) gates every state-mutating endpoint — prompt writes/activation, KB article writes, RAG ingest, fine-tuning registry writes — behind a constant-time bearer check; read-only GETs and the conversational demo endpoints stay open by design and say so; fine-tuned model **promotion fails closed** (refused outright while no key is configured); auth failures log a category, never a value | `require_admin_key` / `require_promotion_key` in `app/api.py`; startup warning in `app/state.py`; full statement in `SECURITY.md` | Scoped keys with rotation, OAuth/OIDC for human operators — the principal seam in `app/tenancy.py` is where each of those attaches |
+| **Event streaming (Kafka + outbox)** — in Kafka mode the event seam's publish is a transactional outbox write relayed at-least-once to Apache Kafka (tenant as message key → per-tenant partitioning), with bounded retries and a dead-letter topic; a separate consumer workflow folds events into per-tenant aggregates, triggers surveys off the stream, and stages fine-tuning intake — idempotent on event id throughout | `KafkaOutboxPublisher` / `EventOutbox` / `OutboxRelay` in `app/events.py`; `app/event_workflow.py`; compose profile `kafka`; ADR [0019](docs/adr/0019-kafka-event-streaming.md) | Multi-broker cluster (RF ≥ 3, SASL/TLS), the outbox table inside the service's Postgres written in the ledger's own transaction, stream processing (Kafka Streams/Flink) on the same log |
 | **Tenant isolation** — every store is structurally per-tenant (vector store, prompt records, cache keys, rate-limit buckets, registry, surveys), and per-tenant keys (`AGENTGATE_TENANT_KEYS`) bind a credential to one tenant so the boundary is enforced, not just structured: a tenant principal naming another tenant gets 404 (non-disclosure) on every surface — chat, prompts, RAG, agent resume, model lists, stats — and cross-tenant aggregates are filtered to the caller's own rows | `app/tenancy.py` (principal model + the one policy function); `enforce_tenant` in `app/api.py`; thread ownership in `app/agents/graph.py`; `AGENTGATE_MCP_TENANT` binding in `mcp/`; ADR [0015](docs/adr/0015-tenant-boundaries.md) | Tenant self-service writes; per-tenant console sessions; scoped/rotating keys (see the Tenant isolation section below for the honest limits) |
 | **Budget caps** — a per-tenant USD ceiling (`AGENTGATE_TENANT_BUDGETS`) enforced pre-flight by an enforcer the ledger itself feeds: at the cap the call is refused before any provider spend (API: HTTP 402, distinct from the 429 rate limit); an 80% crossing emits a warning event + metric; cache hits cost $0 and are never blocked | `app/gateway/budget.py`; fed in `Gateway._record`, checked in `Gateway.chat`/`chat_stream`; state in `/gateway/stats`; ADR [0016](docs/adr/0016-budget-caps.md) | Budgets seeded from the warehouse rollup (today's accounting is process-local like the ledger); operator-chosen downgrade routing as a policy, never a silent default |
 | **Tenant erasure** — one admin operation (`POST /admin/tenants/{tenant}/erase`, fail-closed promotion gate; CLI `python -m app.erasure`) purges a tenant from every store — vector store/KB, prompts, surveys (memory + sink), agent threads, response cache, canary, registry, dataset files — with per-store reporting (partial is reported, never hidden) and a counts-only audit log; the ledger is retained and anonymized, not deleted (financial record — see the ADR) | `app/erasure.py`; purge methods on the owning stores; endpoint in `app/api.py`; ADR [0017](docs/adr/0017-tenant-erasure.md) | Checkpoint-store sweep for restart-restored threads; adapter deletion at serving endpoints as a runbook/API step |
@@ -353,7 +354,7 @@ For the Phase 2 surface, use the console (walkthrough in the "Real bot platform"
 ## Testing and the eval gate
 
 ```bash
-python -m pytest -q        # 346 tests in the full environment (SDK-dependent MCP tests skip in a core-only install): routing/fallback,
+python -m pytest -q        # 372 tests in the full environment (SDK-dependent MCP tests skip in a core-only install): routing/fallback,
                            # ledger math, prompt versioning/rollback/experiment
                            # determinism, RAG ranking, agent loop + handoff,
                            # scoring, HTTP API, circuit breaker, rate limiter,
@@ -455,6 +456,18 @@ The design doc's gap register (§12) named its three highest-severity holes; thi
 
 **Survey durability (G-4).** Survey records — the CSAT data the fine-tuning flywheel curates — lived only in memory; a restart silently deleted them. They now get the ledger's sink treatment: `SURVEY_JSONL_PATH` mirrors every record to a JSONL file and the service reloads at boot, tenant-scoped, summaries continuous across restarts. Sink failures are counted (`sink_errors`), never raised into a submission — except inside erasure, where a failed sink rewrite propagates into the report, because claiming a durable copy was purged when it wasn't is a compliance falsehood. ADR 0018 also records, honestly, what did *not* get a sink and why (the KB article registry is an index whose content lives in the vector store; mirroring the index alone would be a misleading half-fix).
 
+### Kafka event streaming: the stream becomes a workflow (ADR 0019)
+
+The event seam always had two publishers — Null (default) and GCP Pub/Sub — and one honest weakness, gap G-12 in the design doc: fire-and-forget delivery, no replay, and no consumer doing anything with the events. This chapter adds the Kafka shape of the same seam and closes G-12 for it.
+
+**Kafka behind the same seam.** `EVENT_PUBLISHER=kafka` (or just `KAFKA_BOOTSTRAP_SERVERS`) selects `KafkaOutboxPublisher`; the wire envelope is byte-for-byte the Pub/Sub one, with the tenant carried as the **message key and a header** — Kafka's partitioner then keeps each tenant's events ordered on one partition. The client is `kafka-python` (pure Python, no native build; confluent-kafka is the recorded revisit-at-scale option), lazily imported from `requirements-optional.txt` only. **Pub/Sub stays the GCP default** — serverless, scale-to-zero, already Terraform'd; Kafka is for the deployments Pub/Sub doesn't reach: multi-cloud, on-prem, and platform teams whose standard is Kafka and who want replay and stream processing on the same log.
+
+**The outbox changes the delivery contract, not the chat path.** In Kafka mode, `publish()` is a durable SQLite outbox write that returns immediately — a dead broker can neither fail nor stall a completed chat — and a relay delivers at-least-once with bounded retries, dead-lettering to `agentgate.events.dead-letter` on exhaustion (a failed DLQ write leaves the row pending; the only durable copy is never marked dead on a failed copy). Delivery semantics are stated per mode in ADR 0019: none for Null, fire-and-forget for Pub/Sub (the ledger is the record), at-least-once for Kafka — which makes consumer idempotency a contract, discharged on `event_id` (conversation events derive theirs from the trace id, the join key with the ledger).
+
+**The consumer has real jobs.** `python -m app.event_workflow` (compose service `event-consumer`) consumes both topics with manual offset commits and does three things: folds events into **live per-tenant aggregates** (resolutions, tokens, cost, CSAT) published as a snapshot that `/gateway/stats` surfaces as `event_consumer`, tenant-filtered like every other rollup; **triggers post-resolution surveys off the events** in `event` trigger mode — alongside the direct path, which stays the default because it rides the response the customer is already looking at; and appends conversation events to a **tenant-tagged fine-tuning intake** the dataset builder consumes — provenance only, because the event payload deliberately carries no customer text (training text belongs in the resolution record store, not on a general-purpose bus), and the builder's per-tenant purity refusal applies unchanged. Duplicate deliveries — across restarts included — are proven by tests to move aggregates, triggers and intake exactly once, and are counted in metrics (`agentgate_event_consumer_*`: processed, duplicates, lag, DLQ) with three new panels on the platform-health dashboard.
+
+**Try it:** `docker compose --profile kafka up -d` brings up single-node Apache Kafka in KRaft mode (no Zookeeper, 127.0.0.1-bound), creates the topics, and starts the consumer; start the API with `EVENT_PUBLISHER=kafka KAFKA_BOOTSTRAP_SERVERS=localhost:9092` and watch `/gateway/stats`. Demo-grade by label (one broker, RF 1, no auth) — and, in this repo's sandbox, **statically validated and fake-transport tested only**: there is no Docker here, so the broker run itself is the reader's, stated plainly rather than implied.
+
 ## Deployment & cost
 
 Phase 3 adds the deployment story, designed under one hard constraint: **total project cost under $100, as a demo that is cheap to leave lying around.** The mechanism is not frugality in the small — it is refusing every always-on shape. Nothing in the stack bills by the hour: the service scales to zero, the warehouse and event bus are free-tier at demo volume, and the one GCP component that bills for existing (a Vertex AI Vector Search endpoint, ≈ $0.30/hr) is deliberately not provisioned by the automation. The full design record — cost model with assumptions, WIF setup, trade-offs with their costs, failure modes — is [`docs/deployment.md`](docs/deployment.md); the Terraform is [`infra/`](infra/).
@@ -501,6 +514,7 @@ flowchart LR
 | `BIGQUERY_DATASET` | Cost ledger mirrors to BigQuery, batched at 50 rows | `google-cloud-bigquery` |
 | `LEDGER_JSONL_PATH` | Cost ledger mirrors to a local JSONL file | none |
 | `PUBSUB_TOPIC` | `conversation.completed` event per finished turn | `google-cloud-pubsub` |
+| `EVENT_PUBLISHER=kafka` (+ `KAFKA_BOOTSTRAP_SERVERS`) | Kafka event mode: durable outbox + at-least-once relay + DLQ; consumer workflow aggregates/triggers/intake (ADR 0019) | `kafka-python` |
 | `GUARDRAILS_PII=presidio` | Presidio PII engine in the guardrail screen (blocks as `PII_PRESIDIO.*`; loud fallback to rules when unavailable) | `presidio-analyzer` + spaCy model |
 | `OLLAMA_HOST` | `offline-local` tenant on a local Ollama server | a running Ollama |
 
@@ -526,8 +540,13 @@ app/
   observability.py trace ids + JSON-lines logging + Langfuse hooks
   secrets/         secrets-provider seam: env default; OpenBao vault
                    overlay when OPENBAO_ADDR is set (ADR 0008)
-  events.py        conversation.completed publisher seam (NullPublisher
-                   default, Pub/Sub when PUBSUB_TOPIC is set)
+  events.py        event publisher seam: NullPublisher default, Pub/Sub
+                   when PUBSUB_TOPIC is set, Kafka with a transactional
+                   outbox (at-least-once + DLQ) in Kafka mode (ADR 0019)
+  event_workflow.py the Kafka consumer workflow: per-tenant aggregates
+                   (surfaced in /gateway/stats), event-driven survey
+                   triggers, fine-tuning dataset intake — idempotent
+                   on event id (ADR 0019)
   finetuning/      the fine-tuning pipeline (ADR 0010): dataset curation,
                    LoRA/QLoRA training job, eval gate, tenant-scoped model
                    registry, gateway serving of promoted adapters

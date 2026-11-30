@@ -1,0 +1,57 @@
+digraph G {
+  graph [rankdir=TB, fontname="Helvetica", fontsize=13, nodesep=0.25, ranksep=0.45, bgcolor=white, pad=0.3, newrank=true, compound=true];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12, color="#33546E", fillcolor="#EEF3F7", fontcolor="#1B3A5C", penwidth=1.3, margin="0.18,0.08"];
+  edge  [color="#33546E", penwidth=1.2, arrowsize=0.7, fontname="Helvetica", fontsize=10, fontcolor="#33546E"];
+
+  subgraph cluster_entry { label=<<B>ENTRY</B>>; style="rounded,filled"; fillcolor="#F7F9FB"; color="#B8C7D6"; fontcolor="#5A6E82";
+    con [label=<<B>Console</B><BR/><FONT POINT-SIZE="10">web/ · chat · docs · agent</FONT>>, fillcolor=white];
+    api [label=<<B>HTTP API</B><BR/><FONT POINT-SIZE="10">app/api.py · FastAPI</FONT>>, fillcolor=white];
+    mcp [label=<<B>MCP server</B><BR/><FONT POINT-SIZE="10">stdio + remote (bearer)</FONT>>, fillcolor=white];
+    sp  [label=<<B>Speech</B><BR/><FONT POINT-SIZE="10">STT in · TTS out</FONT>>, fillcolor=white];
+  }
+  subgraph cluster_edge { label=<<B>EDGE CONTROLS — run before any service</B>>; style="rounded,filled"; fillcolor="#FFF8EC"; color="#E2C48F"; fontcolor="#8A5A10";
+    ten [label=<<B>enforce_tenant</B><BR/><FONT POINT-SIZE="10">app/tenancy.py · 401 / 404</FONT>>, fillcolor="#FBF0DD", color="#C47F17", fontcolor="#5A3A06"];
+    gr  [label=<<B>Guardrail screen</B><BR/><FONT POINT-SIZE="10">app/guardrails/ · 400 block · redact</FONT>>, fillcolor="#FBF0DD", color="#C47F17", fontcolor="#5A3A06"];
+  }
+  subgraph cluster_svc { label=<<B>PRODUCT SERVICES</B>>; style="rounded,filled"; fillcolor="#F7F9FB"; color="#B8C7D6"; fontcolor="#5A6E82";
+    pl  [label=<<B>Prompt Library</B><BR/><FONT POINT-SIZE="10">versions · experiments</FONT>>];
+    rag [label=<<B>RAG chain</B><BR/><FONT POINT-SIZE="10">LangChain LCEL · citations</FONT>>];
+    ag  [label=<<B>Agent runtime</B><BR/><FONT POINT-SIZE="10">LangGraph · interrupt()</FONT>>];
+    sv  [label=<<B>Surveys · Transcripts</B><BR/><FONT POINT-SIZE="10">resolved-only</FONT>>];
+    ft  [label=<<B>Fine-tune registry</B><BR/><FONT POINT-SIZE="10">gate · promote · canary</FONT>>];
+  }
+  subgraph cluster_gw { label=<<B>GATEWAY POLICY CORE — app/gateway/ — the only path to a model</B>>; style="rounded,filled"; fillcolor="#EAF1F8"; color="#1B3A5C"; fontcolor="#1B3A5C"; penwidth=1.6;
+    lim [label=<<B>Rate limiter</B><BR/><FONT POINT-SIZE="10">token bucket · 429</FONT>>, fillcolor="#DCE8F4"];
+    cac [label=<<B>Response cache</B><BR/><FONT POINT-SIZE="10">tenant+prompt ver · $0</FONT>>, fillcolor="#DCE8F4"];
+    bud [label=<<B>Budget pre-flight</B><BR/><FONT POINT-SIZE="10">402</FONT>>, fillcolor="#DCE8F4"];
+    rt  [label=<<B>Router</B><BR/><FONT POINT-SIZE="10">cost ladder · canary split</FONT>>, fillcolor="#DCE8F4"];
+    br  [label=<<B>Breakers + retry</B><BR/><FONT POINT-SIZE="10">3 fails · 30 s · 1 probe</FONT>>, fillcolor="#DCE8F4"];
+    led [label=<<B>Cost ledger</B><BR/><FONT POINT-SIZE="10">every attempt priced</FONT>>, fillcolor="#DCE8F4"];
+    lim -> cac -> bud -> rt -> br -> led; {rank=same; lim; cac; bud; rt; br; led;}
+  }
+  subgraph cluster_tx { label=<<B>TRANSPORTS — carry no policy</B>>; style="rounded,filled"; fillcolor="#F7F9FB"; color="#B8C7D6"; fontcolor="#5A6E82";
+    nat [label=<<B>Native</B><BR/><FONT POINT-SIZE="10">Gemini · Claude · xAI · OpenAI</FONT>>, fillcolor=white];
+    lit [label=<<B>LiteLLM</B><BR/><FONT POINT-SIZE="10">Groq · Nebius · Together · Fireworks · Vertex</FONT>>, fillcolor=white];
+    vll [label=<<B>vLLM</B><BR/><FONT POINT-SIZE="10">own GPU · base + LoRA</FONT>>, fillcolor=white];
+    mck [label=<<B>Mock</B><BR/><FONT POINT-SIZE="10">offline · deterministic</FONT>>, fillcolor=white];
+  }
+  subgraph cluster_st { label=<<B>STATE AND SIDE CHANNELS (env-gated)</B>>; style="rounded,filled"; fillcolor="#F3FAF7"; color="#9CCBBE"; fontcolor="#1F7A6C";
+    vs  [label=<<B>Vector stores</B><BR/><FONT POINT-SIZE="10">per-tenant collections</FONT>>, shape=cylinder, style=filled, fillcolor="#E1EFEA", color="#1F7A6C", fontcolor="#0F4A40"];
+    ck  [label=<<B>Checkpointer</B><BR/><FONT POINT-SIZE="10">memory · SQLite</FONT>>, shape=cylinder, style=filled, fillcolor="#E1EFEA", color="#1F7A6C", fontcolor="#0F4A40"];
+    ob  [label=<<B>Event seam</B><BR/><FONT POINT-SIZE="10">Null · Pub/Sub · Kafka+outbox</FONT>>, shape=cylinder, style=filled, fillcolor="#E1EFEA", color="#1F7A6C", fontcolor="#0F4A40"];
+    sk  [label=<<B>Ledger sinks</B><BR/><FONT POINT-SIZE="10">BigQuery · JSONL</FONT>>, shape=cylinder, style=filled, fillcolor="#E1EFEA", color="#1F7A6C", fontcolor="#0F4A40"];
+    mt  [label=<<B>/metrics · OTel</B><BR/><FONT POINT-SIZE="10">→ LGTM stack</FONT>>, style="rounded,filled", fillcolor="#E1EFEA", color="#1F7A6C", fontcolor="#0F4A40"];
+  }
+  {rank=same; con; api; mcp; sp;}
+  {rank=same; pl; rag; ag; sv; ft;}
+  {rank=same; nat; lit; vll; mck;}
+  {rank=same; vs; ck; ob; sk; mt;}
+  api -> ten [lhead=cluster_edge, ltail=cluster_entry, label="  every request"];
+  ten -> gr [label="  ", minlen=1]; {rank=same; ten; gr;}
+  gr -> rag [lhead=cluster_svc, ltail=cluster_edge];
+  rag -> rt [lhead=cluster_gw, ltail=cluster_svc, label="  generate only via Gateway.chat"];
+  rt -> lit [lhead=cluster_tx, ltail=cluster_gw, label="  Provider.complete()"];
+  
+  mck -> vs [style=invis];
+  led -> mt [ltail=cluster_gw, lhead=cluster_st, style=dashed, label="  ledger · metrics · events · checkpoints · vectors"];
+}

@@ -34,6 +34,18 @@ rather than a log line:
    builder shape. Tenant purity is preserved: every staged row
    carries exactly one tenant, and the builder still refuses mixed
    payloads in its core.
+4. **Event-driven transcript delivery (ADR 0020).** In `event`
+   transcript trigger mode, a conversation.completed event is the
+   release signal for a transcript email the API *staged* at
+   resolution time (`app.transcripts`): the payload carries no
+   customer text or address — the rule above — so the staged store
+   shared by the two processes carries the content, and this
+   consumer discharges the tenant's oldest staged job per event
+   (per-tenant FIFO, matching resolution order). Discharge deletes
+   the job, so a redelivered event finds nothing to send twice;
+   this service's own event-id dedupe is the second lock. The
+   direct path remains the default (`TRANSCRIPT_TRIGGER_MODE`)
+   for the same reason the survey's does.
 
 Delivery is at-least-once (ADR 0019), so this consumer is
 idempotent on `event_id`: processed ids and aggregates are kept in
@@ -273,6 +285,7 @@ def _empty_tenant_aggregate() -> dict:
         "csat_sum": 0,
         "mean_csat": None,
         "survey_triggers": 0,
+        "transcripts_sent": 0,
         "sentiment": {"positive": 0, "neutral": 0, "negative": 0, "none": 0},
     }
 
@@ -289,6 +302,8 @@ class EventWorkflowService:
     dataset_intake: JsonlDatasetIntakeSink | None = None
     survey_trigger: JsonlSurveyTriggerSink | None = None
     trigger_mode: str = "direct"
+    transcripts: object = None  # transcripts.TranscriptService (ADR 0020), event mode only
+    transcript_trigger_mode: str = "direct"
     metrics: MetricsRegistry | None = None
     state_path: str | Path | None = None
     snapshot_path: str | Path | None = None
@@ -302,6 +317,11 @@ class EventWorkflowService:
         if self.trigger_mode not in ("direct", "event"):
             raise ValueError(
                 f"trigger_mode must be 'direct' or 'event', got {self.trigger_mode!r}"
+            )
+        if self.transcript_trigger_mode not in ("direct", "event"):
+            raise ValueError(
+                "transcript_trigger_mode must be 'direct' or 'event', "
+                f"got {self.transcript_trigger_mode!r}"
             )
         self.metrics = self.metrics or REGISTRY
         if self.state_path and Path(self.state_path).is_file():
@@ -343,6 +363,7 @@ class EventWorkflowService:
             "processed": self._processed,
             "duplicates": self._duplicates,
             "trigger_mode": self.trigger_mode,
+            "transcript_trigger_mode": self.transcript_trigger_mode,
             "seen_event_ids": sorted(self._seen),
             "updated_at": _now(),
         }
@@ -393,6 +414,19 @@ class EventWorkflowService:
                     # never drift apart.
                     if self.survey_trigger.trigger(event, survey_instrument()):
                         agg["survey_triggers"] += 1
+                if self.transcript_trigger_mode == "event" and self.transcripts is not None:
+                    # Transcript delivery (ADR 0020): the event is
+                    # the release signal for a delivery the API
+                    # staged at resolution time. Discharge is
+                    # per-tenant FIFO and removes the job, so a
+                    # redelivered event — already absorbed by the
+                    # event-id dedupe above in the common case —
+                    # cannot produce a second email.
+                    outcome = self.transcripts.discharge_staged(
+                        event.tenant, event_id=event.event_id
+                    )
+                    if outcome.get("outcome") == "sent":
+                        agg["transcripts_sent"] = agg.get("transcripts_sent", 0) + 1
             elif event.event_type == EVENT_SURVEY_COMPLETED:
                 agg["surveys"] += 1
                 csat = event.payload.get("csat")
@@ -535,10 +569,28 @@ def build_service_from_env(env: dict | None = None) -> EventWorkflowService:
         if trigger_mode == "event"
         else None
     )
+    transcript_mode = (env.get("TRANSCRIPT_TRIGGER_MODE") or "direct").strip().lower()
+    if transcript_mode not in ("direct", "event"):
+        raise ValueError(
+            f"TRANSCRIPT_TRIGGER_MODE must be 'direct' or 'event', got {transcript_mode!r}"
+        )
+    transcripts = None
+    if transcript_mode == "event":
+        # The consumer-side transcript service: same env, same
+        # stores as the API's — the staging store is the content
+        # carrier between the two processes, the records store the
+        # shared audit trail. This process has no gateway, so its
+        # sends ledger into the service's own entry list; the
+        # durable send record is the audit trail either way.
+        from .transcripts import build_transcript_service
+
+        transcripts = build_transcript_service(env)
     return EventWorkflowService(
         dataset_intake=intake,
         survey_trigger=trigger,
         trigger_mode=trigger_mode,
+        transcripts=transcripts,
+        transcript_trigger_mode=transcript_mode,
         state_path=env.get("EVENT_CONSUMER_STATE_PATH", str(base / "consumer-state.json")),
         snapshot_path=env.get("EVENT_CONSUMER_SNAPSHOT_PATH"),
     )

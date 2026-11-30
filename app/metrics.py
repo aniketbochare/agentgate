@@ -26,6 +26,8 @@ the rules reference only names emitted here):
 - Agents: runs by outcome + duration at the API.
 - Speech: requests by kind/provider/status + cost (API layer).
 - Surveys: submissions + the running mean CSAT gauge.
+- Transcript email (ADR 0020): delivery outcomes by tenant and
+  status — sent, failed, blocked. Never labelled with a recipient.
 - Event workflow (ADR 0019): the Kafka consumer's processed and
   duplicate-delivery counts, its per-partition lag gauges, and the
   dead-letter count shared by the outbox relay and the consumer.
@@ -61,6 +63,7 @@ METRIC_SPECS: dict[str, tuple[str, str]] = {
     "agentgate_event_consumer_duplicates_total": ("counter", "At-least-once redeliveries absorbed by the event workflow consumer's event-id idempotency, by tenant and event type (ADR 0019)."),
     "agentgate_event_consumer_lag": ("gauge", "Event workflow consumer lag (records behind the partition head) by topic and partition (ADR 0019)."),
     "agentgate_event_consumer_dlq_total": ("counter", "Events dead-lettered after bounded outbox retries, by tenant, event type and source (ADR 0019)."),
+    "agentgate_transcript_emails_total": ("counter", "Transcript email outcomes by tenant and status (sent, failed, blocked) (ADR 0020)."),
 }
 METRIC_NAMES = frozenset(METRIC_SPECS)
 

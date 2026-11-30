@@ -618,6 +618,12 @@ class AgentRunRequest(BaseModel):
     tenant: str = "default"
     task: str
     thread_id: str | None = None
+    # Optional (ADR 0020): the customer's email address, supplied or
+    # confirmed by the customer in the conversation. When present
+    # and the run resolves, the platform emails the transcript —
+    # tenant-configured, guardrail-screened, audited with the raw
+    # address never stored (see app/transcripts.py).
+    customer_email: str | None = None
 
 
 class AgentResumeRequest(BaseModel):
@@ -668,6 +674,27 @@ def agent_run(req: AgentRunRequest, request: Request):
     # rule lives; escalated/unresolved runs get null, always.
     if st.surveys is not None:
         response["survey_offer"] = st.surveys.offer_for_status(response.get("status"))
+    # Transcript email (ADR 0020): the same resolved-only rule,
+    # enforced inside the service. The outcome label is attached for
+    # the caller; the address never appears in the response. The
+    # service counts delivery failures itself and does not raise
+    # for them; the guard here is the last line of "an email must
+    # never fail a resolved run."
+    if st.transcripts is not None and req.customer_email:
+        try:
+            outcome = st.transcripts.handle_resolution(
+                req.tenant,
+                conversation_id=response.get("thread_id") or trace_id,
+                customer_email=req.customer_email,
+                messages=[
+                    Message(role="user", content=req.task),
+                    Message(role="assistant", content=str(response.get("answer") or "")),
+                ],
+                status=response.get("status"),
+            )
+            response["transcript_email"] = outcome["outcome"]
+        except Exception:  # noqa: BLE001 - a records email never fails the run it records
+            response["transcript_email"] = "error"
     METRICS.inc("agentgate_agent_runs_total", {"tenant": req.tenant, "status": str(response.get("status"))})
     METRICS.observe("agentgate_agent_run_duration_seconds", {"tenant": req.tenant}, _time.perf_counter() - _agent_started)
     return response

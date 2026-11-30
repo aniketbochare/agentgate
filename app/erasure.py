@@ -24,6 +24,10 @@ The stores, and what purge means in each:
 - **Surveys** — all records, in memory and in the durable sink
   (the sink file is rewritten without them, so a restart cannot
   resurrect them).
+- **Transcript email (ADR 0020)** — the tenant's send records
+  (memory and the durable sink, rewritten without them) and any
+  staged, not-yet-delivered transcript jobs — the platform's one
+  store that holds a raw customer address, deleted with the job.
 - **Agent threads** — the tenant's LangGraph threads: checkpoints
   deleted through the saver's `delete_thread` where it offers one,
   and the runner's ownership registry cleared. Checkpoints a saver
@@ -140,6 +144,12 @@ def _purge_surveys(st, tenant: str) -> dict:
     return {"status": "ok", "records_removed": st.surveys.purge_tenant(tenant)}
 
 
+def _purge_transcripts(st, tenant: str) -> dict:
+    if st.transcripts is None:
+        return {"status": "not_configured", "records_removed": 0, "staged_removed": 0}
+    return {"status": "ok", **st.transcripts.purge_tenant(tenant)}
+
+
 def _purge_agent_threads(st, tenant: str) -> dict:
     if st.agent_graph is None:
         return {"status": "not_configured", "threads_removed": 0}
@@ -215,6 +225,7 @@ def erase_tenant(st, tenant: str, *, actor: str, audit_path: str | Path | None =
         "vector_store": _run(lambda: _purge_vector_store(st, tenant)),
         "prompts": _run(lambda: _purge_prompts(st, tenant)),
         "surveys": _run(lambda: _purge_surveys(st, tenant)),
+        "transcripts": _run(lambda: _purge_transcripts(st, tenant)),
         "agent_threads": _run(lambda: _purge_agent_threads(st, tenant)),
         "response_cache": _run(lambda: _purge_cache(st, tenant)),
         "canary_config": _run(lambda: _purge_canary(st, tenant)),

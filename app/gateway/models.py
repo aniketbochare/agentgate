@@ -189,3 +189,18 @@ TTS_PRICES_PER_1K_CHARS: dict[tuple[str, str], float] = {
     ("elevenlabs", "eleven_multilingual_v2"): 0.30,
     ("openai-compatible", "tts-1"): 0.015,
 }
+# Transcript email (ADR 0020) is billed per message sent, so it gets
+# a per-message table beside the speech tables. Both routes the
+# platform ships are priced at $0.00 — honestly, not as a rounding
+# shortcut: the SMTP route sends through the operator's own mailbox
+# or relay, which carries no per-message platform fee (the cost is
+# the mailbox the operator already runs), and the log route sends
+# nothing at all. A metered ESP (SendGrid, SES, Postmark) would join
+# this table with its published per-message price the day a provider
+# for one is implemented; inventing a price for a route that does
+# not meter would corrupt the ledger's one rule — every figure is
+# sourced or labelled.
+EMAIL_PRICES_PER_MESSAGE: dict[str, float] = {
+    "smtp": 0.0,
+    "log": 0.0,
+}

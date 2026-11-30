@@ -124,6 +124,7 @@ class State:
     canary: object = None  # gateway.CanaryManager (ADR 0014) — the gateway's own manager, shared
     speech: object = None  # speech.SpeechService (Chapter 3)
     surveys: object = None  # surveys.SurveyService (Chapter 3)
+    transcripts: object = None  # transcripts.TranscriptService (ADR 0020)
 
 
 def build_state() -> State:
@@ -265,6 +266,27 @@ def build_state() -> State:
     )
     surveys = SurveyService(gateway=gateway, screen=guardrails, publisher=gateway.events, scorer=survey_scorer)
 
+    # Transcript email (ADR 0020): the resolution loop's records
+    # artifact. Shares the guardrail screen (the verdicts that gate
+    # a chat gate an email) and the gateway's ledger seam (a send is
+    # a costed provider call, like speech). Always constructed;
+    # with no tenant configured it declines every resolution, which
+    # is the feature's off state — and when tenants ARE configured,
+    # the boot log says so, with the posture (budgets' convention).
+    from .transcripts import build_transcript_service
+
+    transcripts = build_transcript_service(
+        dict(os.environ), screen=guardrails, ledger_record=gateway._record, metrics=REGISTRY
+    )
+    if transcripts.configs:
+        log_event(
+            "tenant_transcripts_active",
+            tenants=sorted(transcripts.configs),
+            trigger_mode=transcripts.trigger_mode,
+            provider=transcripts.sender.name,
+            detail="Transcript email enabled for these tenants (ADR 0020).",
+        )
+
     # Eval gauges (Chapter 4): if the eval harness has run, its last
     # aggregates seed the agentgate_eval_score gauges so /metrics —
     # and the faithfulness alert — have a value from first boot.
@@ -294,4 +316,5 @@ def build_state() -> State:
         canary=gateway.canary,
         speech=speech,
         surveys=surveys,
+        transcripts=transcripts,
     )

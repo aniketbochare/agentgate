@@ -231,6 +231,98 @@
         "overrides": []
       },
       "options": {}
+    },
+    {
+      "id": 8,
+      "title": "Event consumer lag (records)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "max by (topic, partition) (agentgate_event_consumer_lag)",
+          "refId": "A",
+          "legendFormat": "{{topic}} p{{partition}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 9,
+      "title": "Event workflow: processed vs duplicate deliveries",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (event_type) (rate(agentgate_event_consumer_processed_total[5m]))",
+          "refId": "A",
+          "legendFormat": "processed {{event_type}}"
+        },
+        {
+          "expr": "sum by (event_type) (rate(agentgate_event_consumer_duplicates_total[5m]))",
+          "refId": "B",
+          "legendFormat": "duplicate {{event_type}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 10,
+      "title": "Event dead letters",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (event_type, source) (rate(agentgate_event_consumer_dlq_total[5m]))",
+          "refId": "A",
+          "legendFormat": "{{event_type}} via {{source}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
     }
   ]
 }

@@ -26,6 +26,9 @@ the rules reference only names emitted here):
 - Agents: runs by outcome + duration at the API.
 - Speech: requests by kind/provider/status + cost (API layer).
 - Surveys: submissions + the running mean CSAT gauge.
+- Event workflow (ADR 0019): the Kafka consumer's processed and
+  duplicate-delivery counts, its per-partition lag gauges, and the
+  dead-letter count shared by the outbox relay and the consumer.
 - Evals: the last eval run's scores as gauges (`record_eval_scores`),
   fed by `app.evals.run` and reloaded at startup from
   `app/evals/last_scores.json` when present — the number the
@@ -54,6 +57,10 @@ METRIC_SPECS: dict[str, tuple[str, str]] = {
     "agentgate_surveys_total": ("counter", "Survey submissions by tenant."),
     "agentgate_survey_csat_mean": ("gauge", "Running mean CSAT (1-5) per tenant from submitted surveys."),
     "agentgate_eval_score": ("gauge", "Most recent eval-harness aggregate score by metric."),
+    "agentgate_event_consumer_processed_total": ("counter", "Events folded by the event workflow consumer, by tenant and event type (ADR 0019)."),
+    "agentgate_event_consumer_duplicates_total": ("counter", "At-least-once redeliveries absorbed by the event workflow consumer's event-id idempotency, by tenant and event type (ADR 0019)."),
+    "agentgate_event_consumer_lag": ("gauge", "Event workflow consumer lag (records behind the partition head) by topic and partition (ADR 0019)."),
+    "agentgate_event_consumer_dlq_total": ("counter", "Events dead-lettered after bounded outbox retries, by tenant, event type and source (ADR 0019)."),
 }
 METRIC_NAMES = frozenset(METRIC_SPECS)
 

@@ -6,6 +6,63 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-29
+
+### Added
+
+- **Kafka event streaming (ADR 0019, gap G-12 fixed for Kafka
+  mode)** — the event seam gains a third mode beside Null and
+  Pub/Sub. `EVENT_PUBLISHER=kafka` (or `KAFKA_BOOTSTRAP_SERVERS`)
+  selects `KafkaOutboxPublisher`: `publish()` becomes a durable
+  SQLite **transactional outbox** write (stable event id — the
+  trace id for conversation events — in the same completion step
+  as the ledger entry), relayed **at-least-once** by a background
+  relay with broker acks, bounded retries
+  (`KAFKA_OUTBOX_MAX_RETRIES`, default 3) and a dead-letter topic
+  (`agentgate.events.dead-letter`) on exhaustion; a failed DLQ
+  write leaves the row pending rather than marking the only
+  durable copy dead. The wire envelope matches Pub/Sub's; the
+  tenant is the message **key and header**, so partitioning and
+  ordering are per-tenant. Client: `kafka-python` (pure Python,
+  lazily imported, `requirements-optional.txt` only; core
+  requirements untouched). Pub/Sub remains the GCP default.
+- **Event workflow consumer (`app/event_workflow.py`)** — its own
+  process (`python -m app.event_workflow`), manual offset commits,
+  three real jobs: live **per-tenant aggregates** (resolutions,
+  tokens, cost, cache hits, surveys, CSAT) published as a snapshot
+  that `/gateway/stats` surfaces as `event_consumer`
+  (tenant-filtered under ADR 0015); **event-driven survey
+  triggers** in `SURVEY_TRIGGER_MODE=event` (the direct path
+  remains the default — the trigger mode is a deployment policy);
+  and a **tenant-tagged fine-tuning dataset intake**
+  (`records_from_intake` in the dataset builder — provenance
+  rows; the event payload deliberately carries no customer text,
+  and the builder's tenant-purity refusal applies unchanged).
+  The consumer is **idempotent on event id** — aggregates,
+  triggers and intake each absorb redeliveries exactly once,
+  including across restarts, proven by tests.
+- **Compose profile `kafka`** — single-node Apache Kafka 3.9 in
+  KRaft mode (no Zookeeper), 127.0.0.1-bound, a one-shot
+  topic-creation service (`conversation.completed`,
+  `survey.completed`, the DLQ), and the `event-consumer` service.
+  Statically validated in this repo's sandbox (no Docker there);
+  the live broker run is a documented reader step.
+- **Event metrics + dashboard panels** — `agentgate_event_consumer_processed_total`,
+  `agentgate_event_consumer_duplicates_total`,
+  `agentgate_event_consumer_lag`, `agentgate_event_consumer_dlq_total`
+  join the metrics registry; the platform-health Grafana dashboard
+  gains consumer-lag, processed-vs-duplicate and dead-letter
+  panels (the dashboard tests prove every referenced metric is
+  emitted).
+
+### Notes
+
+- Suite 346 → 372 (26 new tests in `tests/test_kafka_events.py`:
+  fake-transport publisher, outbox relay/DLQ, ledger+outbox
+  seam atomicity, consumer idempotency, stats surfacing). Eval
+  gate unchanged: faithfulness 0.940, relevance 0.938, context
+  precision 0.552, judge 0.869.
+
 ## [1.4.0] - 2026-11-29
 
 ### Added

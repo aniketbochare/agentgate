@@ -1,0 +1,21 @@
+sequenceDiagram
+  autonumber
+  participant G as Gateway
+  participant O as Outbox
+  participant R as Relay
+  participant K as Kafka
+  participant D as DLQ
+  participant W as Consumer
+  G->>O: insert event (id = trace id)
+  Note over G,O: A dead broker cannot fail the chat
+  R->>O: poll pending rows
+  R->>K: produce (key = tenant), await ack
+  alt acked
+    R->>O: mark delivered
+  else 3 retries exhausted
+    R->>D: copy event
+    R->>O: mark dead (only if DLQ write ok)
+  end
+  K->>W: deliver in partition order
+  W->>W: dedupe on event id, fold
+  W->>K: commit offset after fold

@@ -1,0 +1,24 @@
+digraph ER {
+  graph [rankdir=LR, bgcolor=white, nodesep=0.18, ranksep=0.9, pad=0.3, fontname="Helvetica"];
+  node [shape=plaintext, fontname="Helvetica", fontsize=11, fontcolor="#1B3A5C"];
+  edge [color="#33546E", arrowhead=crow, arrowtail=tee, dir=both, penwidth=1.1, fontname="Helvetica", fontsize=9, fontcolor="#5A6E82"];
+  def [label=""; shape=none; width=0; height=0];
+  TENANT [label=<<TABLE BORDER="1" CELLBORDER="0" CELLPADDING="8" BGCOLOR="#1B3A5C" COLOR="#1B3A5C"><TR><TD><FONT COLOR="white" POINT-SIZE="14"><B>TENANT</B></FONT></TD></TR><TR><TD><FONT COLOR="#DCE8F4" POINT-SIZE="10">a scope, not a table —<BR/>it keys every row</FONT></TD></TR></TABLE>>];
+  node [label=""];
+  PROMPT [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>PROMPT</B></TD></TR><TR><TD><FONT POINT-SIZE="9">(tenant, name) · active_version</FONT></TD></TR></TABLE>>];
+  PV [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>PROMPT_VERSION</B></TD></TR><TR><TD><FONT POINT-SIZE="9">version · template · draft|active|archived</FONT></TD></TR></TABLE>>];
+  EXP [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>EXPERIMENT</B></TD></TR><TR><TD><FONT POINT-SIZE="9">challenger version · percent</FONT></TD></TR></TABLE>>];
+  ROUTE [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>ROUTE</B></TD></TR><TR><TD><FONT POINT-SIZE="9">primary + ordered fallbacks</FONT></TD></TR></TABLE>>];
+  HOP [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>HOP</B></TD></TR><TR><TD><FONT POINT-SIZE="9">provider · model · canary %</FONT></TD></TR></TABLE>>];
+  LED [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#E1EFEA" COLOR="#1F7A6C"><TR><TD><B>LEDGER_ENTRY</B> <FONT POINT-SIZE="9">append-only</FONT></TD></TR><TR><TD><FONT POINT-SIZE="9">trace_id · provider · model · tokens in/out<BR/>cost_usd (estimate) · latency_ms · ok · cached</FONT></TD></TR></TABLE>>];
+  BUD [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#E1EFEA" COLOR="#1F7A6C"><TR><TD><B>BUDGET</B></TD></TR><TR><TD><FONT POINT-SIZE="9">cap_usd · spent_usd · warned · capped</FONT></TD></TR></TABLE>>];
+  KB [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>KB_ARTICLE</B></TD></TR><TR><TD><FONT POINT-SIZE="9">article_id · title · chunk_count</FONT></TD></TR></TABLE>>];
+  CH [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>CHUNK</B></TD></TR><TR><TD><FONT POINT-SIZE="9">~500 chars · vector (768-d) · doc_id</FONT></TD></TR></TABLE>>];
+  TH [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>AGENT_THREAD</B></TD></TR><TR><TD><FONT POINT-SIZE="9">thread_id · running|paused|done · checkpoint</FONT></TD></TR></TABLE>>];
+  SV [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>SURVEY</B></TD></TR><TR><TD><FONT POINT-SIZE="9">CSAT 1–5 · resolved? · scrubbed text · sentiment</FONT></TD></TR></TABLE>>];
+  TS [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>TRANSCRIPT_SEND</B></TD></TR><TR><TD><FONT POINT-SIZE="9">conversation · address SHA-256 · redacted addr · outcome</FONT></TD></TR></TABLE>>];
+  MA [label=<<TABLE BORDER="1" CELLBORDER="0" BGCOLOR="#EEF3F7" COLOR="#33546E"><TR><TD><B>MODEL_ARTIFACT</B></TD></TR><TR><TD><FONT POINT-SIZE="9">dataset_sha256 · eval scores · status · promoted_by/at</FONT></TD></TR></TABLE>>];
+  TENANT -> PROMPT; TENANT -> ROUTE; TENANT -> LED; TENANT -> BUD [arrowhead=tee];
+  TENANT -> KB; TENANT -> TH; TENANT -> SV; TENANT -> TS; TENANT -> MA;
+  PROMPT -> PV; PROMPT -> EXP [arrowhead=odot]; ROUTE -> HOP; KB -> CH;
+}

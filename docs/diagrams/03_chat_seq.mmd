@@ -1,0 +1,33 @@
+sequenceDiagram
+  autonumber
+  participant C as Client
+  participant A as API
+  participant E as Edge controls
+  participant G as Gateway
+  participant P as Provider
+  participant L as Ledger
+  C->>A: POST /gateway/chat
+  A->>E: enforce_tenant
+  E-->>C: 401 / 404
+  A->>A: resolve prompt version
+  A->>E: guardrail screen
+  E-->>C: 400 + rule id
+  A->>G: limiter.allow(tenant)
+  G-->>C: 429 + Retry-After
+  A->>G: chat(cache_key)
+  alt cache hit
+    G->>L: entry at $0 (cached)
+    G-->>C: 200 cached answer
+  else cache miss
+    G->>G: budget.check
+    G-->>C: 402 budget exceeded
+    loop each hop in the route
+      G->>G: breaker open? skip hop
+      G->>P: complete() (retry once)
+      G->>L: entry per attempt
+    end
+    G->>G: cache.put (success only)
+    G->>L: conversation.completed event
+    G-->>C: 200 text + provider, model, cost
+  end
+  Note over C,L: All hops fail → 502

@@ -192,6 +192,45 @@ def write_dataset(result: DatasetResult, out_dir: str | Path) -> dict:
     return manifest
 
 
+def records_from_intake(rows: list[dict], *, tenant: str | None = None) -> list[dict]:
+    """Builder-shaped records from the event workflow's intake sink.
+
+    The Kafka consumer (ADR 0019, `app.event_workflow`) stages one
+    tenant-tagged provenance row per conversation.completed event.
+    Rows that carry screened resolution text (`user`/`assistant`)
+    become builder records here; provenance-only rows (the current
+    event schema carries no customer text, deliberately) are skipped
+    — they exist so a deployment can join intake against its
+    resolution record store by conversation id, not so the builder
+    can invent training text. The tenant rule matches
+    `build_dataset`'s: building for a tenant with foreign rows
+    present is a caller bug and raises, it never silently filters.
+    """
+    if tenant is not None:
+        foreign = sorted({r.get("tenant", "default") for r in rows} - {tenant})
+        if foreign:
+            raise ValueError(
+                f"intake rows for other tenants present ({', '.join(foreign)}); "
+                f"datasets are built per tenant (building for '{tenant}')"
+            )
+    records = []
+    for row in rows:
+        user = (row.get("user") or "").strip()
+        assistant = (row.get("assistant") or "").strip()
+        if not user or not assistant:
+            continue
+        record = {
+            "tenant": row.get("tenant", "default"),
+            "conversation_id": row.get("conversation_id"),
+            "user": user,
+            "assistant": assistant,
+        }
+        if row.get("system"):
+            record["system"] = row["system"]
+        records.append(record)
+    return records
+
+
 def records_from_golden(root: str | Path | None = None) -> list[dict]:
     """Resolution records derived from the eval harness's own sources.
 

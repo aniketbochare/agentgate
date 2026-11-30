@@ -1,0 +1,19 @@
+flowchart LR
+  classDef s fill:#EEF3F7,stroke:#33546E,color:#1B3A5C
+  classDef g fill:#FBF0DD,stroke:#C47F17,color:#5A3A06,font-weight:bold
+  classDef ok fill:#E1EFEA,stroke:#1F7A6C,color:#0F4A40
+  classDef gap fill:#FDECEC,stroke:#B23B3B,color:#6B1A1A
+  S["POST /admin/tenants/{t}/erase<br/>admin key only, fail-closed"]:::g --> W["Walk every store seam<br/>each purge isolated"]:::s
+  W --> V["Vector store + KB registry"]:::ok
+  W --> P["Prompt Library"]:::ok
+  W --> SU["Surveys: memory + sink"]:::ok
+  W --> TH["Agent threads + checkpoints"]:::ok
+  W --> CA["Response cache<br/>via tenant index"]:::ok
+  W --> CN["Canary config · fine-tune registry · datasets"]:::ok
+  W --> TR["Transcript send records + staged jobs"]:::ok
+  W --> LE["Ledger: retained, tenant → 'erased'"]:::s
+  V & P & SU & TH & CA & CN & TR & LE --> REP{"All purged?"}:::g
+  REP -- "yes" --> OK["status = complete"]:::ok
+  REP -- "no" --> PA["status = partial<br/>per-store counts"]:::g
+  OK & PA --> AU["Audit record<br/>counts only, no content"]:::s
+  W -.-> OUT["Not covered today:<br/>BigQuery sink rows · LangSmith / Langfuse traces<br/>Loki logs · Kafka retention · vendor-side data"]:::gap

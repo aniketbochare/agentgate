@@ -1,0 +1,15 @@
+stateDiagram-v2
+  direction LR
+  [*] --> Plan
+  Plan --> Execute: tool needed
+  Plan --> Handoff: trigger (keywords today)
+  Execute --> Plan: tool result
+  Execute --> Finalize: answer ready
+  Handoff --> Paused: interrupt() + checkpoint
+  Paused --> Finalize: resume(approved)
+  Paused --> Finalize: resume(declined)
+  Finalize --> [*]
+  note right of Paused
+    No expiry today: a paused thread
+    waits indefinitely (see LLD gaps)
+  end note

@@ -1,0 +1,44 @@
+flowchart LR
+  classDef ext fill:#FFFFFF,stroke:#33546E,color:#1B3A5C
+  classDef core fill:#DCE8F4,stroke:#1B3A5C,color:#1B3A5C,font-weight:bold
+  classDef third fill:#FBF0DD,stroke:#C47F17,color:#5A3A06
+  classDef owned fill:#E1EFEA,stroke:#1F7A6C,color:#0F4A40
+
+  subgraph TB0["Trust zone 0 · Public internet (untrusted)"]
+    EU["End customer<br/>chat · voice"]:::ext
+    CON["Web console<br/>(no sign-in)"]:::ext
+    MCPC["Agent tools<br/>Claude Code / Desktop"]:::ext
+  end
+  subgraph TB1["Trust zone 1 · Tenant / operator credentials"]
+    TOP["Tenant integration<br/>per-tenant key"]:::ext
+    OPS["Platform operator<br/>admin key"]:::ext
+  end
+  subgraph TB2["Trust zone 2 · AgentGate boundary (one FastAPI process)"]
+    AG["AgentGate<br/>auth → guardrails → gateway<br/>RAG · agents · prompts · ledger"]:::core
+  end
+  subgraph TB3["Trust zone 3 · Operator-run infrastructure (env-gated)"]
+    VS[("Vector store<br/>Qdrant / Vertex")]:::owned
+    KF[("Kafka / Pub/Sub<br/>+ outbox")]:::owned
+    OBS["LGTM stack<br/>Prometheus · Loki · Tempo"]:::owned
+    WH[("BigQuery / JSONL<br/>ledger sink")]:::owned
+    GPU["vLLM on own GPU"]:::owned
+  end
+  subgraph TB4["Trust zone 4 · Third-party processors (data leaves the box)"]
+    LLM["LLM providers<br/>Groq · Gemini · Claude · Grok<br/>Nebius · Together · Fireworks"]:::third
+    SP["Speech<br/>Groq Whisper · ElevenLabs"]:::third
+    LS["LangSmith · Braintrust<br/>(opt-in tracing / evals)"]:::third
+    SMTP["SMTP relay<br/>transcript email"]:::third
+  end
+  EU --> CON --> AG
+  MCPC -- "bearer token" --> AG
+  TOP -- "X-API-Key (tenant)" --> AG
+  OPS -- "admin key" --> AG
+  AG -- "prompt + retrieved context<br/>(PII redacted)" --> LLM
+  AG -- "audio · reply text" --> SP
+  AG -. "run traces (opt-in)" .-> LS
+  AG -- "screened transcript" --> SMTP
+  AG <--> VS
+  AG --> KF
+  AG --> WH
+  AG --> OBS
+  AG --> GPU

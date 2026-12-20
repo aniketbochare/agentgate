@@ -14,6 +14,10 @@
 # Also needs its spaCy model: python -m spacy download en_core_web_lg
 presidio-analyzer>=2.2
 
+# Shared rate-limit buckets and budget spend across replicas
+# (ADR 0021, REDIS_URL set). Without it the counters stay per-process.
+redis>=5.0
+
 # BigQuery ledger sink (BIGQUERY_DATASET set).
 google-cloud-bigquery>=3.25
 

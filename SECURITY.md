@@ -211,8 +211,9 @@ and rotation are the production step), OAuth/OIDC for human
 operators, and tenant self-service writes behind those scopes;
 prompt-change
 approvals; Microsoft Presidio for PII plus a model-based injection
-classifier and output screening (ADR 0005); distributed (Redis)
-limiter/cache state and a durable (Postgres/Redis) agent checkpointer;
+classifier and output screening (ADR 0005); a distributed (Redis)
+response cache (limiter and budget counters are shared via Redis
+per ADR 0021) and a durable (Postgres/Redis) agent checkpointer;
 TLS termination and edge auth at a real API gateway; OpenTelemetry
 tracing behind the `app/observability.py` seam; and secret management
 via a cloud KMS / secret manager instead of plain env vars.

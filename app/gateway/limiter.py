@@ -10,9 +10,12 @@ Each bucket refills continuously: tokens = min(burst, tokens + rate * dt).
 A request costs 1 token. When the bucket is empty the caller is told how
 long to wait for the next token, which becomes the `Retry-After` header.
 
-State is in-memory and per-process — the teaching simplification. In
-production this lives in Redis (or the API gateway / service mesh) so
-every replica shares one bucket per tenant.
+State is in-memory and per-process by default. With `REDIS_URL` set
+(ADR 0021) the gateway hands the limiter a shared store and every
+replica spends from one bucket per tenant, refilled atomically on the
+Redis clock (see `shared_state.py`). If Redis errors, the call falls
+back to this process's own bucket and the error is counted: limits
+degrade to per-replica for the outage, they never disappear.
 """
 from __future__ import annotations
 
@@ -39,12 +42,36 @@ class TokenBucketLimiter:
     default_burst: int = DEFAULT_BURST
     tenant_limits: dict[str, tuple[float, int]] = field(default_factory=dict)
     time_fn: Callable[[], float] = time.monotonic
+    # Shared store (ADR 0021): None = in-process buckets only, the
+    # default. `metrics` is the gateway's registry, used only to
+    # count shared-store errors.
+    shared: object = None
+    metrics: object = None
+    shared_errors: int = 0
     _buckets: dict[str, _Bucket] = field(default_factory=dict)
+    _seen: set = field(default_factory=set)
+
+    @property
+    def backend(self) -> str:
+        return "redis" if self.shared is not None else "memory"
 
     def set_limit(self, tenant: str, rate_per_sec: float, burst: int) -> None:
-        """Override (or change) one tenant's limits; its bucket resets."""
+        """Override (or change) one tenant's limits; its bucket resets
+        (the shared one too — limits are config every replica shares,
+        so a stale bucket sized for the old burst must not linger)."""
         self.tenant_limits[tenant] = (rate_per_sec, burst)
         self._buckets.pop(tenant, None)
+        if self.shared is not None:
+            try:
+                self.shared.reset_bucket(tenant)
+            except Exception as exc:
+                self._shared_failed(exc)
+
+    def _shared_failed(self, exc: Exception) -> None:
+        from .shared_state import record_shared_state_error
+
+        self.shared_errors += 1
+        record_shared_state_error(self.metrics, "rate_limiter", exc)
 
     def limits_for(self, tenant: str) -> tuple[float, int]:
         return self.tenant_limits.get(tenant, (self.default_rate_per_sec, self.default_burst))
@@ -69,6 +96,17 @@ class TokenBucketLimiter:
 
         Returns (allowed, retry_after_seconds). retry_after is 0 when allowed.
         """
+        if self.shared is not None:
+            self._seen.add(tenant)
+            rate, burst = self.limits_for(tenant)
+            try:
+                allowed, tokens = self.shared.take_token(tenant, rate, burst)
+            except Exception as exc:
+                self._shared_failed(exc)  # degrade to this replica's bucket
+            else:
+                if allowed:
+                    return True, 0.0
+                return False, self._retry_after(rate, tokens)
         bucket = self._bucket_for(tenant)
         self._refill(tenant, bucket)
         if bucket.tokens >= 1.0:
@@ -77,12 +115,49 @@ class TokenBucketLimiter:
             return True, 0.0
         bucket.rejected += 1
         rate, _burst = self.limits_for(tenant)
+        return False, self._retry_after(rate, bucket.tokens)
+
+    @staticmethod
+    def _retry_after(rate: float, tokens: float) -> float:
         if rate <= 0:
-            return False, 60.0
-        retry_after = (1.0 - bucket.tokens) / rate
-        return False, max(0.01, retry_after)
+            return 60.0
+        return max(0.01, (1.0 - tokens) / rate)
+
+    def _shared_snapshot(self) -> list[dict] | None:
+        """Fleet-wide rows for the tenants this replica has seen or
+        configured. None on a store error (the local view is shown)."""
+        names = sorted(self._seen | set(self._buckets))
+        rows = []
+        try:
+            for tenant in names:
+                rate, burst = self.limits_for(tenant)
+                _ok, tokens = self.shared.take_token(tenant, rate, burst, cost=0)
+                allowed, rejected = self.shared.bucket_counts(tenant)
+                rows.append(
+                    {
+                        "tenant": tenant,
+                        "tokens_available": round(tokens, 2),
+                        "rate_per_sec": rate,
+                        "burst": burst,
+                        "allowed": allowed,
+                        "rejected": rejected,
+                    }
+                )
+        except Exception as exc:
+            self._shared_failed(exc)
+            return None
+        return rows
 
     def snapshot(self) -> dict:
+        base = {
+            "defaults": {"rate_per_sec": self.default_rate_per_sec, "burst": self.default_burst},
+            "backend": self.backend,
+            "shared_state_errors": self.shared_errors,
+        }
+        if self.shared is not None:
+            rows = self._shared_snapshot()
+            if rows is not None:
+                return {**base, "tenants": rows}
         tenants = []
         for tenant, bucket in self._buckets.items():
             self._refill(tenant, bucket)
@@ -97,10 +172,7 @@ class TokenBucketLimiter:
                     "rejected": bucket.rejected,
                 }
             )
-        return {
-            "defaults": {"rate_per_sec": self.default_rate_per_sec, "burst": self.default_burst},
-            "tenants": tenants,
-        }
+        return {**base, "tenants": tenants}
 
 
 def retry_after_header(seconds: float) -> str:

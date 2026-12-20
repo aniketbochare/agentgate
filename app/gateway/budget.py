@@ -21,9 +21,13 @@ Model:
 - The enforcer is *fed by the ledger*: the gateway reports every
   ledgered entry's cost to it (`record_spend`), so the number it
   enforces against is the same number `/gateway/stats` reports —
-  one accounting, two readers. Spend is process-local like the
-  ledger itself; the durable rollup is the ledger sink's job, and
-  production budgets would read from the warehouse (ADR 0016).
+  one accounting, two readers. Spend is process-local by default,
+  like the ledger itself. With `REDIS_URL` set (ADR 0021) every
+  replica adds its spend to one shared counter and checks against
+  the fleet-wide total, so N replicas cannot each spend a full cap;
+  the 80%/100% events then fire once for the fleet, not once per
+  replica. A Redis error falls back to this process's own view
+  (counted, logged) — see `shared_state.py`.
 - Enforcement is a **pre-flight check** in the gateway, before any
   provider is called: if the tenant's recorded spend plus a rough
   estimate of this call (input tokens priced both ways at the
@@ -139,7 +143,31 @@ class BudgetEnforcer:
     budgets: dict[str, float] = field(default_factory=dict)
     metrics: object = None
     warning_fraction: float = WARNING_FRACTION
+    # Shared store (ADR 0021): None = process-local spend (default).
+    shared: object = None
+    shared_errors: int = 0
     _status: dict[str, BudgetStatus] = field(default_factory=dict)
+
+    @property
+    def backend(self) -> str:
+        return "redis" if self.shared is not None else "memory"
+
+    def _shared_failed(self, exc: Exception) -> None:
+        from .shared_state import record_shared_state_error
+
+        self.shared_errors += 1
+        record_shared_state_error(self.metrics, "budget", exc)
+
+    def _crossed(self, tenant: str, flag: str) -> bool:
+        """Has this crossing already been announced? Locally: the
+        status flag. Shared: SET NX, so exactly one replica wins."""
+        if self.shared is None:
+            return True
+        try:
+            return self.shared.mark_once(tenant, flag)
+        except Exception as exc:
+            self._shared_failed(exc)
+            return True  # announce locally rather than stay silent
 
     # ------------------------------------------------------------------
     # Accounting (called by the gateway for every ledgered entry)
@@ -149,14 +177,28 @@ class BudgetEnforcer:
         if cap is None or cost_usd <= 0:
             return
         status = self._status.setdefault(tenant, BudgetStatus(tenant=tenant, budget_usd=cap))
-        status.spent_usd = round(status.spent_usd + cost_usd, 8)
+        shared_total = None
+        if self.shared is not None:
+            try:
+                shared_total = self.shared.add_spend(tenant, cost_usd)
+            except Exception as exc:
+                self._shared_failed(exc)
+        if shared_total is not None:
+            # The fleet-wide total is the truth; the local mirror
+            # tracks it so a later outage starts from the last known
+            # shared figure rather than from this replica's share.
+            status.spent_usd = round(shared_total, 8)
+        else:
+            status.spent_usd = round(status.spent_usd + cost_usd, 8)
         fraction = status.fraction
         if not status.warned and fraction >= self.warning_fraction:
             status.warned = True
-            self._emit(tenant, "tenant_budget_warning", status)
+            if self._crossed(tenant, "warned"):
+                self._emit(tenant, "tenant_budget_warning", status)
         if not status.capped and fraction >= 1.0:
             status.capped = True
-            self._emit(tenant, "tenant_budget_exceeded", status)
+            if self._crossed(tenant, "capped"):
+                self._emit(tenant, "tenant_budget_exceeded", status)
         try:
             if self.metrics is not None:
                 self.metrics.set_gauge(
@@ -193,8 +235,7 @@ class BudgetEnforcer:
         cap = self.budgets.get(tenant)
         if cap is None:
             return
-        status = self._status.get(tenant)
-        spent = status.spent_usd if status is not None else 0.0
+        spent = self.spent_for(tenant)
         if spent + max(0.0, projected_usd) >= cap:
             log_event(
                 "tenant_budget_rejected",
@@ -216,9 +257,19 @@ class BudgetEnforcer:
     def budget_for(self, tenant: str) -> float | None:
         return self.budgets.get(tenant)
 
-    def spent_for(self, tenant: str) -> float:
+    def _local_spent(self, tenant: str) -> float:
         status = self._status.get(tenant)
         return status.spent_usd if status is not None else 0.0
+
+    def spent_for(self, tenant: str) -> float:
+        """Fleet-wide spend when shared (falling back to this
+        replica's last known figure on a store error), else local."""
+        if self.shared is not None and tenant in self.budgets:
+            try:
+                return self.shared.get_spend(tenant)
+            except Exception as exc:
+                self._shared_failed(exc)
+        return self._local_spent(tenant)
 
     def snapshot(self) -> list[dict]:
         """Per-tenant budget state for /gateway/stats — one row per
@@ -227,12 +278,26 @@ class BudgetEnforcer:
         out = []
         for tenant, cap in sorted(self.budgets.items()):
             status = self._status.get(tenant) or BudgetStatus(tenant=tenant, budget_usd=cap)
+            if self.shared is not None:
+                # Another replica may have spent or crossed a
+                # threshold; report the fleet's state, not ours.
+                view = BudgetStatus(tenant=tenant, budget_usd=cap, spent_usd=self.spent_for(tenant))
+                try:
+                    view.warned = status.warned or self.shared.has_flag(tenant, "warned")
+                    view.capped = status.capped or self.shared.has_flag(tenant, "capped")
+                except Exception as exc:
+                    self._shared_failed(exc)
+                    view.warned, view.capped = status.warned, status.capped
+                view.warned = view.warned or view.fraction >= self.warning_fraction
+                view.capped = view.capped or view.fraction >= 1.0
+                status = view
             out.append(status.as_dict())
         return out
 
 
-def build_budget_enforcer(metrics=None, env: dict | None = None) -> BudgetEnforcer:
+def build_budget_enforcer(metrics=None, env: dict | None = None, shared=None) -> BudgetEnforcer:
     """Env-selected enforcer: budgets from AGENTGATE_TENANT_BUDGETS.
     None configured -> an enforcer with no budgets, which is a
-    no-op on every path (the pre-chapter behaviour)."""
-    return BudgetEnforcer(budgets=tenant_budgets(env), metrics=metrics)
+    no-op on every path (the pre-chapter behaviour). `shared` is the
+    ADR 0021 counter store, or None for process-local spend."""
+    return BudgetEnforcer(budgets=tenant_budgets(env), metrics=metrics, shared=shared)

@@ -52,6 +52,7 @@ from .budget import BudgetEnforcer, BudgetExceeded, build_budget_enforcer
 from .cache import ResponseCache
 from .canary import CanaryDecision, CanaryManager
 from .limiter import TokenBucketLimiter
+from .shared_state import build_counter_store
 from .models import SELF_HOSTED_PRICE_PER_1M, Completion, LedgerEntry, Message, estimate_tokens, price_for, register_price
 from .providers import (
     BaseProvider,
@@ -100,6 +101,7 @@ class Gateway:
         metrics=None,
         canary: CanaryManager | None = None,
         budgets: dict[str, float] | None = None,
+        shared_state=None,
     ):
         self.providers = providers or build_providers()
         self.routes = routes or dict(DEFAULT_ROUTES)
@@ -124,15 +126,21 @@ class Gateway:
         from ..metrics import REGISTRY as _METRICS_REGISTRY
 
         self.metrics = metrics if metrics is not None else _METRICS_REGISTRY
+        # Shared counters (ADR 0021): with REDIS_URL set, the rate
+        # limiter's buckets and the budget spend live in Redis so
+        # every replica enforces one limit per tenant. None (the
+        # default, offline posture) keeps both in-process. An
+        # explicit argument wins over env, like the sinks above.
+        self.shared_state = shared_state if shared_state is not None else build_counter_store()
         # Per-tenant budget caps (ADR 0016): fed by the ledger in
         # _record, enforced pre-flight in chat/chat_stream. An
         # explicit `budgets` dict wins; otherwise the env var is
         # read (AGENTGATE_TENANT_BUDGETS). No budgets anywhere ->
         # the enforcer is a no-op and behaviour is unchanged.
         self.budget: BudgetEnforcer = (
-            BudgetEnforcer(budgets=dict(budgets), metrics=self.metrics)
+            BudgetEnforcer(budgets=dict(budgets), metrics=self.metrics, shared=self.shared_state)
             if budgets is not None
-            else build_budget_enforcer(metrics=self.metrics)
+            else build_budget_enforcer(metrics=self.metrics, shared=self.shared_state)
         )
         self.breakers = BreakerRegistry(
             failure_threshold=breaker_threshold,
@@ -144,6 +152,8 @@ class Gateway:
             default_burst=default_burst,
             tenant_limits=dict(tenant_rate_limits or {}),
             time_fn=time_fn,
+            shared=self.shared_state,
+            metrics=self.metrics,
         )
         self.cache = ResponseCache(ttl_seconds=cache_ttl_seconds, time_fn=time_fn)
 
@@ -788,4 +798,10 @@ class Gateway:
             "cache": self.cache.snapshot(),
             "canary": self.canary.all(),
             "budgets": self.budget.snapshot(),
+            # ADR 0021: where the limiter/budget counters live, and
+            # how many shared-store calls fell back to local state.
+            "shared_state": {
+                "backend": "redis" if self.shared_state is not None else "memory",
+                "errors": self.limiter.shared_errors + self.budget.shared_errors,
+            },
         }

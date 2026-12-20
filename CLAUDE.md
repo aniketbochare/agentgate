@@ -60,6 +60,12 @@ app/
                via Gateway._record, enforced pre-flight AFTER the
                cache (hits are free, never blocked); hard reject
                (BudgetExceeded -> API 402), never silent downgrade
+  gateway/shared_state.py  shared counters (ADR 0021): REDIS_URL
+               moves limiter buckets + budget spend into Redis
+               (Lua token bucket on the Redis clock, INCRBYFLOAT
+               spend, SET NX once-per-fleet events); unset = in-
+               process; Redis errors fall back to per-replica and
+               are counted, never raised
   erasure.py   tenant erasure (ADR 0017): walks every store seam,
                per-store report, partial is reported never hidden;
                ledger is retained + anonymized (tombstone "erased"),

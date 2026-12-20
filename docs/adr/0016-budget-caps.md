@@ -106,7 +106,9 @@ every other aggregate.
   warehouse rollup at boot or read it per check; the seam is the
   enforcer's `record_spend` feed, and ADR 0018's sink pattern is
   the shape. Multi-replica deployments share the G-11 caveat
-  until the ledger itself is shared.
+  until the ledger itself is shared. *(Superseded in part by ADR
+  0021: with `REDIS_URL` set, spend is one shared counter across
+  replicas and survives restarts.)*
 - The projection can under-estimate a long-output call: a tenant
   can overshoot by one call's actual cost. That is the accepted
   price of never killing a call mid-flight, and it is bounded by

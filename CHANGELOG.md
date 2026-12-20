@@ -6,6 +6,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Shared rate limits and budgets across replicas (ADR 0021, gap
+  G-11)** — with `REDIS_URL` set, the per-tenant token buckets and
+  budget spend live in Redis, so N replicas enforce one rate limit
+  and one budget cap per tenant instead of N. The bucket is one
+  atomic Lua script on the Redis clock; spend is `INCRBYFLOAT`;
+  budget warning/exceeded events fire once for the fleet (`SET NX`).
+  A Redis outage falls back to per-replica limits and is counted
+  (`shared_state.errors` in `/gateway/stats`,
+  `agentgate_shared_state_errors_total`). Unset `REDIS_URL` keeps
+  the in-process behaviour unchanged. `redis` is an optional extra;
+  compose gains a `redis` profile.
+
 ## [1.6.0] - 2026-11-29
 
 ### Added

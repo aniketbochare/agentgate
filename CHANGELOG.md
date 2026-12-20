@@ -6,6 +6,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Output guardrails and per-tenant policy packs (ADR 0022)** — every
+  completion the gateway returns (chat, streams, RAG, agents, cache
+  hits) is screened under the tenant's policy pack: output PII
+  (SSN, card, and optionally email/phone) is redacted or blocked,
+  verbatim system-prompt echoes (`output.system_prompt_leak`) and
+  tenant denylist terms (`output.denied_term`) block with a fixed
+  refusal. Streams pass through a 64-char holdback window so only
+  screened text is sent; a block is a terminal
+  `guardrail_output_blocked` event. Packs (`standard`, `strict`,
+  `lenient`, plus custom JSON packs) are assigned with
+  `AGENTGATE_TENANT_POLICIES` and also drive the input screen's PII
+  actions and budget; the prompt-injection rules block in every
+  pack. `/gateway/chat` adds a `guardrail_output` field and
+  `/gateway/stats` a tenant-filtered `guardrails.output` section.
+
 ## [1.6.0] - 2026-11-29
 
 ### Added

@@ -39,6 +39,7 @@ line via app.observability with the request's trace_id.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import os
 import time
@@ -100,6 +101,7 @@ class Gateway:
         metrics=None,
         canary: CanaryManager | None = None,
         budgets: dict[str, float] | None = None,
+        output_screen=None,
     ):
         self.providers = providers or build_providers()
         self.routes = routes or dict(DEFAULT_ROUTES)
@@ -134,6 +136,17 @@ class Gateway:
             if budgets is not None
             else build_budget_enforcer(metrics=self.metrics)
         )
+        # Output guardrails (ADR 0022): every completion this gateway
+        # returns is screened under the tenant's policy pack — on by
+        # default, `standard` for unassigned tenants. app.state injects
+        # a screen built on the env-configured registry; the default
+        # here is built-in packs only. Imported lazily: the guardrails
+        # package imports gateway types.
+        if output_screen is None:
+            from ..guardrails.output import OutputScreen
+
+            output_screen = OutputScreen(metrics=self.metrics)
+        self.output_screen = output_screen
         self.breakers = BreakerRegistry(
             failure_threshold=breaker_threshold,
             cooldown_seconds=breaker_cooldown_seconds,
@@ -417,6 +430,10 @@ class Gateway:
         if cache_key is not None and use_cache and not canary_arm:
             hit = self._cache_lookup(cache_key, tenant, trace_id)
             if hit is not None:
+                # Hits are screened too (ADR 0022): the cache holds what
+                # the provider returned, so a pack change applies on the
+                # next request rather than after the TTL.
+                hit = self._screen_output(tenant, messages, hit)
                 self._emit_completed(tenant, hit, trace_id)
                 return hit
         # Budget pre-flight (ADR 0016) sits *after* the cache on
@@ -432,8 +449,27 @@ class Gateway:
             # Only successes reach this line — errors raise out of
             # _route_and_call — so the cache can never store a failure.
             self.cache.put(cache_key, completion, tenant=tenant)
+        # Screen after ledgering and caching: the tokens were spent, so
+        # a blocked answer is still ledgered at actuals (ADR 0022).
+        completion = self._screen_output(tenant, messages, completion)
         self._emit_completed(tenant, completion, trace_id)
         return completion
+
+    def _screen_output(self, tenant: str, messages: list[Message], completion: Completion) -> Completion:
+        """Output guardrails (ADR 0022). Returns `completion` untouched
+        when no rule fires, else a copy with redacted/refused text and
+        the fired rule ids."""
+        if self.output_screen is None:
+            return completion
+        verdict = self.output_screen.screen(tenant, completion.text, messages)
+        if not verdict.rules:
+            return completion
+        return dataclasses.replace(
+            completion,
+            text=verdict.text,
+            guardrail_output_rules=tuple(verdict.rules),
+            guardrail_output_blocked=verdict.blocked,
+        )
 
     def _enforce_budget(self, tenant: str, messages: list[Message]) -> None:
         """The budget pre-flight (ADR 0016): refuse before spending.
@@ -641,6 +677,11 @@ class Gateway:
             gen = provider.stream_complete(messages, model, tenant)
             completion: Completion | None = None
             chunks_sent = 0
+            # Output guardrails (ADR 0022): tokens pass through a
+            # holdback-window screen, so the client only ever receives
+            # screened text. A block stops reading the provider.
+            oscreen = self.output_screen.stream(tenant, messages) if self.output_screen is not None else None
+            blocked_rule: str | None = None
             try:
                 while True:
                     try:
@@ -649,7 +690,16 @@ class Gateway:
                         completion = stop.value
                         break
                     chunks_sent += 1
-                    yield {"type": "token", "text": chunk}
+                    if oscreen is None:
+                        yield {"type": "token", "text": chunk}
+                        continue
+                    step = oscreen.feed(chunk)
+                    if step.blocking_rule is not None:
+                        blocked_rule = step.blocking_rule
+                        gen.close()
+                        break
+                    if step.text:
+                        yield {"type": "token", "text": step.text}
             except ProviderError as exc:
                 last_error = exc
                 breaker.record_failure()
@@ -682,17 +732,29 @@ class Gateway:
                 return
             if completion is None:
                 # A provider that breaks the stream contract (no Completion
-                # returned): account with estimates rather than crashing.
+                # returned), or a stream the output screen stopped early:
+                # account with estimates rather than crashing. A stopped
+                # stream is priced on what the provider had produced —
+                # an estimate, labelled as one by the ledger's own rule.
                 prompt_text = "\n".join(m.content for m in messages)
+                produced = oscreen.raw if oscreen is not None else ""
+                tokens_in = estimate_tokens(prompt_text)
+                tokens_out = estimate_tokens(produced) if produced else 0
                 completion = Completion(
-                    text="",
+                    text=produced,
                     provider=provider_name,
                     model=model,
-                    tokens_in=estimate_tokens(prompt_text),
-                    tokens_out=0,
-                    cost_usd=0.0,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    cost_usd=price_for(provider_name, model, tokens_in, tokens_out) if produced else 0.0,
                     latency_ms=0.0,
                 )
+            if oscreen is not None and blocked_rule is None:
+                step = oscreen.finish()
+                if step.blocking_rule is not None:
+                    blocked_rule = step.blocking_rule
+                elif step.text:
+                    yield {"type": "token", "text": step.text}
             breaker.record_success()
             self._record(
                 LedgerEntry(
@@ -721,9 +783,21 @@ class Gateway:
                 breaker_state=breaker.state,
                 streamed=True,
             )
+            if blocked_rule is not None:
+                # Terminal, same shape as the budget refusal: whatever
+                # was sent before this point was screened and clean.
+                yield {
+                    "type": "error",
+                    "error": "guardrail_output_blocked",
+                    "rule": blocked_rule,
+                    "detail": "response withheld by output guardrails; the content is not echoed back",
+                    "trace_id": trace_id,
+                }
+                return
             self._emit_completed(tenant, completion, trace_id)
             yield {
                 "type": "done",
+                "guardrail_output_rules": oscreen.rules if oscreen is not None else [],
                 "provider": completion.provider,
                 "model": completion.model,
                 "tokens_in": completion.tokens_in,

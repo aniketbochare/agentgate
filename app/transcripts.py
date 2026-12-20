@@ -626,7 +626,7 @@ class TranscriptService:
         # screen ever sees them, so they cannot reach a rendering,
         # a staging row, or an inbox.
         visible = [m for m in messages if m.role != "system"]
-        screened = self.screen.screen(visible)
+        screened = self.screen.screen(visible, tenant=tenant)
         if screened.blocked:
             record = self._write_record(
                 tenant,

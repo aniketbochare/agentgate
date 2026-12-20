@@ -3,6 +3,8 @@ fastapi==0.115.14
 uvicorn==0.55.0
 pydantic==2.14.4
 httpx==0.29.0
+# FastAPI needs this for Form/UploadFile (/speech/transcribe in app/api.py).
+python-multipart==0.0.37
 pytest==9.2.0
 
 # Phase 2 — real bot platform. All optional at runtime: providers, stores,

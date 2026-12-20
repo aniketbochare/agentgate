@@ -213,7 +213,7 @@ def _screen_and_limit(st, req: ChatRequest, messages: list[Message], trace_id: s
     """Guardrails first (blocked input shouldn't spend rate-limit tokens),
     then the tenant's token bucket. Returns (screened_messages, redactions)
     or a ready-to-return error response."""
-    screened = st.guardrails.screen(messages)
+    screened = st.guardrails.screen(messages, tenant=req.tenant)
     if screened.blocked:
         raise HTTPException(
             status_code=400,
@@ -294,6 +294,13 @@ def gateway_chat(req: ChatRequest, request: Request):
         "prompt_via_experiment": via_experiment,
         "cache_hit": completion.cached,
         "guardrail_redactions": redactions,
+        # Output guardrails (ADR 0022): rule ids that fired on the
+        # answer (redactions already applied to `text`; blocked = the
+        # text is the fixed refusal). Additive to the response shape.
+        "guardrail_output": {
+            "rules": list(completion.guardrail_output_rules),
+            "blocked": completion.guardrail_output_blocked,
+        },
         "trace_id": trace_id,
     }
 
@@ -332,6 +339,8 @@ def gateway_stats(request: Request):
     st = state(request)
     stats = st.gateway.stats()
     stats["guardrails"] = st.guardrails.stats()
+    if st.gateway.output_screen is not None:
+        stats["guardrails"]["output"] = st.gateway.output_screen.stats()
     # Event workflow (ADR 0019): the Kafka consumer is its own
     # process; it publishes an atomic JSON snapshot at
     # EVENT_CONSUMER_SNAPSHOT_PATH, and this endpoint surfaces it
@@ -366,6 +375,13 @@ def gateway_stats(request: Request):
         ]
         stats["canary"] = [c for c in stats["canary"] if c["tenant"] == own]
         stats["budgets"] = [b for b in stats.get("budgets", []) if b["tenant"] == own]
+        if "output" in stats.get("guardrails", {}):
+            # Policy packs (ADR 0022): a tenant sees its own row and its
+            # own pack — pack names can name other tenants.
+            _out = stats["guardrails"]["output"]
+            _own_pack = st.gateway.output_screen.policies.pack_name(own)
+            _out["tenants"] = [r for r in _out["tenants"] if r["tenant"] == own]
+            _out["packs"] = {n: p for n, p in _out["packs"].items() if n == _own_pack}
         if "event_consumer" in stats:
             _ec = stats["event_consumer"]
             _ec["tenants"] = {

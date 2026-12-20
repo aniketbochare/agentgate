@@ -20,6 +20,12 @@ class Completion:
     cost_usd: float
     latency_ms: float
     cached: bool = False  # True when served from the response cache (cost zeroed)
+    # Output guardrails (ADR 0022): the output rule ids that fired on
+    # this completion (redactions are already applied to `text`), and
+    # whether `text` was replaced by the fixed refusal. Defaults keep
+    # every existing constructor and response contract unchanged.
+    guardrail_output_rules: tuple[str, ...] = ()
+    guardrail_output_blocked: bool = False
 
 
 @dataclass

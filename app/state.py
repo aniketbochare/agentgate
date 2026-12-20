@@ -180,8 +180,15 @@ def build_state() -> State:
             budgets={t: _budgets[t] for t in sorted(_budgets)},
             detail="AGENTGATE_TENANT_BUDGETS is set: listed tenants have per-tenant spend caps enforced pre-flight.",
         )
-    gateway = Gateway()
-    guardrails = GuardrailScreen()
+    # Guardrail policy packs (ADR 0022): one registry, read once from
+    # env, shared by the input screen (API) and the output screen
+    # (inside the gateway) so both sides agree on a tenant's pack.
+    from .guardrails.output import OutputScreen
+    from .guardrails.policy import build_policy_registry
+
+    policies = build_policy_registry()
+    gateway = Gateway(output_screen=OutputScreen(policies=policies, metrics=REGISTRY))
+    guardrails = GuardrailScreen(policies=policies)
     prompts = PromptLibrary()
     # Seed prompts so the demo (and a first-time reader) sees the library working.
     prompts.create(

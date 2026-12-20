@@ -25,6 +25,8 @@ decision, and the consequences we accepted — including the ones that hurt.
 | [0017](0017-tenant-erasure.md) | Tenant erasure: one operation, every store, an honest ledger policy |
 | [0018](0018-survey-durability.md) | Survey durability: the ledger's sink treatment for the flywheel's fuel |
 | [0019](0019-kafka-event-streaming.md) | Kafka event streaming: the outbox, per-tenant partitioning, and a consumer with real jobs |
+| [0020](0020-transcript-email.md) | Transcript email: the resolution loop's records artifact, screened and audited |
+| [0021](0021-shared-rate-limit-and-budget-state.md) | Shared rate-limit and budget counters: one Redis seam, fail to per-replica |
 
 The design these decisions add up to is written up as
 [RFC 0001 — AgentGate platform design](../rfcs/0001-agentgate-platform-design.md),

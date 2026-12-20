@@ -32,6 +32,9 @@ services:
       # adapters unless FINETUNED_MODEL_BASE_URL names a different
       # one. Unset = no self-hosted route, everything as before.
       VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      # Shared rate limits + budgets (ADR 0021): redis://redis:6379/0
+      # with the redis profile. Unset = per-process counters.
+      REDIS_URL: ${REDIS_URL:-}
       VLLM_API_KEY: ${VLLM_API_KEY:-}
       FINETUNED_MODEL_BASE_URL: ${FINETUNED_MODEL_BASE_URL:-}
       FINETUNED_CANARY_PERCENT: ${FINETUNED_CANARY_PERCENT:-}
@@ -58,6 +61,17 @@ services:
       - event_workflow:/data/event-workflow
     depends_on:
       - qdrant
+
+  # Optional shared counters (ADR 0021): rate-limit buckets and budget
+  # spend shared across replicas. Start with
+  #   docker compose --profile redis up -d
+  # and set REDIS_URL=redis://redis:6379/0 on the agentgate service
+  # (the image needs `pip install redis`, an optional extra).
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    ports:
+      - "6379:6379"
 
   qdrant:
     image: qdrant/qdrant:latest

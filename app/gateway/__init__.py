@@ -3,6 +3,7 @@ from .budget import BudgetEnforcer, BudgetExceeded, build_budget_enforcer, parse
 from .cache import ResponseCache, make_cache_key
 from .canary import CanaryConfig, CanaryDecision, CanaryManager, bucket_for
 from .limiter import TokenBucketLimiter, retry_after_header
+from .shared_state import RedisCounterStore, build_counter_store
 from .models import ESTIMATED_PRICES_PER_1M, Completion, LedgerEntry, Message, register_price
 from .providers import (
     AnthropicProvider,
@@ -57,6 +58,8 @@ __all__ = [
     "XAIProvider",
     "bucket_for",
     "build_budget_enforcer",
+    "build_counter_store",
+    "RedisCounterStore",
     "build_ledger_sink",
     "build_providers",
     "default_fireworks_model",

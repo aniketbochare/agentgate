@@ -24,10 +24,14 @@ Redactions let the request proceed with the sensitive text replaced —
 the provider never sees the raw PII, and the caller is told a redaction
 happened (rule ids only, never the values).
 
+Per-tenant policy packs (ADR 0022, `policy.py`) set each PII rule's
+action (redact / block / off, with SSN and card never off) and the
+input budget; the injection rules block under every pack. Output
+screening lives beside this in `output.py`, run by the Gateway.
+
 What production adds (and this deliberately doesn't): model-based
-classifiers for injection/obfuscation that regex can't see, output
-screening (the model can leak PII it was given legitimately), per-tenant
-policy packs, allowlists, and human review queues. Rules here are
+classifiers for injection/obfuscation that regex can't see,
+allowlists, and human review queues. Rules here are
 case-insensitive substring/regex matches — trivially evadable by a
 determined attacker, which is exactly why production layers them under
 a classifier.
@@ -56,6 +60,8 @@ from dataclasses import dataclass, field
 
 from ..gateway import Message
 from ..observability import log_event
+from .detect import PII_DETECTORS
+from .policy import PolicyPack, PolicyRegistry
 
 DEFAULT_MAX_INPUT_CHARS = 8000
 
@@ -94,23 +100,6 @@ _BLOCK_PATTERNS: list[tuple[str, re.Pattern]] = [
     ),
 ]
 
-_SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-_CARD_GROUPED = re.compile(r"\b\d{4}([ -])\d{4}\1\d{4}\1\d{4}\b")
-_CARD_BARE = re.compile(r"\b\d{13,16}\b")
-
-
-def _luhn_valid(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2 == 1:
-            d *= 2
-            if d > 9:
-                d -= 9
-        total += d
-    return total % 10 == 0
-
-
 @dataclass
 class Violation:
     rule_id: str
@@ -144,8 +133,14 @@ class GuardrailScreen:
     analyzer: object | None = field(default=None, repr=False, compare=False)
     _analyzer_resolved: bool = field(default=False, repr=False, compare=False)
     _pii_engine_active: str = field(default="rules", repr=False, compare=False)
+    # Per-tenant policy packs (ADR 0022). None = built-in packs with no
+    # tenant assignments, i.e. everyone on `standard`, which is exactly
+    # the pre-pack screen. app.state passes the env-built registry.
+    policies: PolicyRegistry | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.policies is None:
+            self.policies = PolicyRegistry()
         requested = (self.pii_engine or os.environ.get("GUARDRAILS_PII") or "rules").strip().lower()
         self.pii_engine = requested if requested in ("rules", "presidio") else "rules"
 
@@ -208,7 +203,12 @@ class GuardrailScreen:
     def _record(self, rule_id: str) -> None:
         self.hits[rule_id] = self.hits.get(rule_id, 0) + 1
 
-    def screen(self, messages: list[Message]) -> ScreenResult:
+    def screen(self, messages: list[Message], tenant: str | None = None) -> ScreenResult:
+        """Screen `messages` under `tenant`'s policy pack (ADR 0022).
+        No tenant = the `standard` pack. The injection rules are the
+        floor and run identically under every pack."""
+        pack: PolicyPack = self.policies.for_tenant(tenant)
+        max_chars = pack.max_input_chars if pack.max_input_chars is not None else self.max_input_chars
         violations: list[Violation] = []
         total_chars = sum(len(m.content) for m in messages)
 
@@ -220,10 +220,10 @@ class GuardrailScreen:
                     violations.append(Violation(rule_id, "block", f"matched {rule_id}"))
                     self._record(rule_id)
                     blocking_rule = blocking_rule or rule_id
-        if total_chars > self.max_input_chars:
+        if total_chars > max_chars:
             rule_id = "input_too_long"
             violations.append(
-                Violation(rule_id, "block", f"input is {total_chars} chars, limit is {self.max_input_chars}")
+                Violation(rule_id, "block", f"input is {total_chars} chars, limit is {max_chars}")
             )
             self._record(rule_id)
             blocking_rule = blocking_rule or rule_id
@@ -235,35 +235,31 @@ class GuardrailScreen:
             presidio_rule = self._presidio_scan(messages, violations)
             blocking_rule = blocking_rule or presidio_rule
 
-        # Redactions are applied to copies either way (the result is only
-        # used when not blocked, but counting stays honest).
+        # PII rules act per the pack: redact (the pre-pack default for
+        # SSN/card), block, or off. Redactions are applied to copies
+        # either way (the result is only used when not blocked, but
+        # counting stays honest).
         redacted: list[Message] = []
-        fired_redactions: set[str] = set()
+        fired: set[str] = set()
         for m in messages:
             text = m.content
-            text, n = _SSN.subn("[REDACTED-SSN]", text)
-            if n:
-                fired_redactions.add("pii.ssn")
-            text, n = _CARD_GROUPED.subn("[REDACTED-CARD]", text)
-            if n:
-                fired_redactions.add("pii.credit_card")
-            bare_hits = 0
-
-            def _bare_repl(match: re.Match) -> str:
-                nonlocal bare_hits
-                if _luhn_valid(match.group(0)):
-                    bare_hits += 1
-                    return "[REDACTED-CARD]"
-                return match.group(0)
-
-            text = _CARD_BARE.sub(_bare_repl, text)
-            if bare_hits:
-                fired_redactions.add("pii.credit_card")
+            for rule_id, detector in PII_DETECTORS.items():
+                if pack.input_action(rule_id) == "off":
+                    continue
+                text, n = detector(text)
+                if n:
+                    fired.add(rule_id)
             redacted.append(Message(role=m.role, content=text))
-        for rule_id in sorted(fired_redactions):
-            violations.append(Violation(rule_id, "redact", f"redacted {rule_id}"))
+        for rule_id in sorted(fired):
+            action = pack.input_action(rule_id)
+            if action == "block":
+                violations.append(Violation(rule_id, "block", f"{rule_id} blocks under pack '{pack.name}'"))
+                blocking_rule = blocking_rule or rule_id
+            else:
+                violations.append(Violation(rule_id, "redact", f"redacted {rule_id}"))
             self._record(rule_id)
-            self.redacted_count += 1
+            if action == "redact":
+                self.redacted_count += 1
 
         blocked = blocking_rule is not None
         if blocked:

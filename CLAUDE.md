@@ -82,7 +82,13 @@ app/
                at EMAIL_PRICES_PER_MESSAGE ($0.00); budget caps do
                NOT gate sends (ADR 0020 §8); erasure walks both
                stores (records + staging)
-  guardrails.py, observability.py (Langfuse, env-gated), state.py, api.py, main.py
+  guardrails/  screen.py (input, API-run), output.py (output, run
+               INSIDE Gateway.chat/chat_stream — ADR 0022; streams use
+               a holdback window), policy.py (per-tenant packs via
+               AGENTGATE_TENANT_POLICIES; prompt_injection.* and
+               SSN/card are floors no pack can turn off), detect.py
+               (PII detectors shared by both sides — never fork them)
+  observability.py (Langfuse, env-gated), state.py, api.py, main.py
   events.py    conversation.completed publisher seam (NullPublisher default)
   gateway/sinks.py   ledger persistence (JSONL / BigQuery, env-selected)
   rag/vertex_store.py  Vertex AI Vector Search store (env-selected)

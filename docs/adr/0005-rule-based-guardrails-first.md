@@ -60,3 +60,9 @@ block as `PII_PRESIDIO.<ENTITY_TYPE>`), as an optional extra, with a
 logged fallback to the rules engine when the package or its spaCy model
 is unavailable. The model-based classifier and output screening remain
 roadmap. See ADR 0007 for the optional-dependency pattern this follows.
+
+## Update (2026-12-20)
+
+Output screening and per-tenant policy packs have landed under the
+same rule-id contract: see ADR 0022. The model-based classifier and
+human review queues remain roadmap.

@@ -255,7 +255,7 @@ class SurveyService:
         clean_text = ""
         text_blocked = False
         if feedback_text.strip():
-            screened = self.screen.screen([Message(role="user", content=feedback_text)])
+            screened = self.screen.screen([Message(role="user", content=feedback_text)], tenant=tenant)
             if screened.blocked:
                 # Keep the CSAT (the customer's rating is valid data);
                 # drop text that trips a blocking rule, and say so in
